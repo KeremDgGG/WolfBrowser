@@ -90,7 +90,20 @@ class WolfApp : Application() {
             invokeAnyIntSetter(settings, listOf("setPreferredColorScheme", "preferredColorScheme"), colorSchemeVal)
 
             invokeAnyBoolSetter(settings, listOf("setGlobalPrivacyControl", "globalPrivacyControl"), prefs.doNotTrack)
-            invokeAnyBoolSetter(settings, listOf("setCookieBannerMode", "cookieBannerMode"), prefs.cookieBannerBlock)
+            val cookieBannerMode = if (prefs.cookieBannerBlock) {
+                resolveStaticInt(
+                    GeckoRuntimeSettings::class.java,
+                    listOf("COOKIE_BANNER_MODE_REJECT", "COOKIE_BANNER_MODE_REJECT_OR_ACCEPT"),
+                    1
+                )
+            } else {
+                resolveStaticInt(
+                    GeckoRuntimeSettings::class.java,
+                    listOf("COOKIE_BANNER_MODE_DISABLED"),
+                    0
+                )
+            }
+            invokeAnyIntSetter(settings, listOf("setCookieBannerMode", "cookieBannerMode"), cookieBannerMode)
 
             runCatching {
                 val cbSettings = settings.javaClass.getMethod("getContentBlocking").invoke(settings) ?: return@runCatching
@@ -165,6 +178,7 @@ class WolfApp : Application() {
                 }.getOrDefault(false)
                 if (ok) return
             }
+            Log.w("WolfApp", "Ayar metodu bulunamadi: $names (deger=$value)")
         }
 
         private fun invokeAnyIntSetter(target: Any, names: List<String>, value: Int) {
@@ -175,6 +189,7 @@ class WolfApp : Application() {
                 }.getOrDefault(false)
                 if (ok) return
             }
+            Log.w("WolfApp", "Ayar metodu bulunamadi: $names (deger=$value)")
         }
     }
 }

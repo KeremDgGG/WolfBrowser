@@ -372,10 +372,11 @@ class PreferencesStore(context: Context) {
 
     fun resetSettings() {
         val savedTabs = prefs.getString("saved_tabs_json", null)
-        prefs.edit().clear().apply()
+        val editor = prefs.edit().clear()
         if (savedTabs != null) {
-            prefs.edit().putString("saved_tabs_json", savedTabs).apply()
+            editor.putString("saved_tabs_json", savedTabs)
         }
+        editor.apply()
     }
 
     fun saveNormalTabs(tabs: List<SavedTabState>, activeIndex: Int) {

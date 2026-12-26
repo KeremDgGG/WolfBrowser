@@ -405,9 +405,10 @@ object SiteSettingsStore {
 
 object BackupManager {
     fun exportFullJson(context: Context, prefs: PreferencesStore): String {
-        val bookmarksArr = JSONArray(BookmarksStore.exportJson(BookmarksStore.load(context))).let {
-            runCatching { JSONObject(BookmarksStore.exportJson(BookmarksStore.load(context))).optJSONArray("bookmarks") }.getOrNull() ?: JSONArray()
-        }
+        val bookmarksRaw = BookmarksStore.exportJson(BookmarksStore.load(context))
+        val bookmarksArr = runCatching {
+            JSONObject(bookmarksRaw).optJSONArray("bookmarks")
+        }.getOrNull() ?: JSONArray()
         val groupsArr = JSONArray().apply {
             TabGroupStore.load(context).forEach { g ->
                 put(JSONObject().apply {
