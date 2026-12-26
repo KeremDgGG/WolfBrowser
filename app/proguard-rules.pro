@@ -1,0 +1,5 @@
+-keep class org.mozilla.gecko.** { *; }
+-keep class org.mozilla.geckoview.** { *; }
+-dontwarn org.mozilla.**
+-dontwarn javax.annotation.**
+-dontwarn org.w3c.dom.**
