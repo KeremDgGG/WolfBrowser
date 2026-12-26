@@ -43,16 +43,18 @@ object AppUpdater {
                 setRequestProperty("Accept", "application/vnd.github+json")
                 setRequestProperty("User-Agent", "WolfBrowser/${BuildConfig.VERSION_NAME}")
             }
-            val code = conn.responseCode
-            if (code == 404) {
-                return@withContext UpdateState.UpToDate(BuildConfig.VERSION_NAME)
+            val body = try {
+                val code = conn.responseCode
+                if (code == 404) {
+                    return@withContext UpdateState.UpToDate(BuildConfig.VERSION_NAME)
+                }
+                if (code !in 200..299) {
+                    return@withContext UpdateState.Error("Sunucu yaniti alinamadi: HTTP $code")
+                }
+                conn.inputStream.bufferedReader().use { it.readText() }
+            } finally {
+                conn.disconnect()
             }
-            if (code !in 200..299) {
-                return@withContext UpdateState.Error("Sunucu yaniti alinamadi: HTTP $code")
-            }
-
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            conn.disconnect()
 
             val json = JSONObject(body)
             val tag = json.optString("tag_name", "")
@@ -108,34 +110,40 @@ object AppUpdater {
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", "WolfBrowser/${BuildConfig.VERSION_NAME}")
             }
-            if (conn.responseCode !in 200..299) {
-                error("Indirme hatasi: HTTP ${conn.responseCode}")
-            }
-            val total = conn.contentLengthLong
-            conn.inputStream.use { input ->
-                FileOutputStream(target).use { output ->
-                    val buffer = ByteArray(16 * 1024)
-                    var downloaded = 0L
-                    var lastPercent = -1
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read == -1) break
-                        output.write(buffer, 0, read)
-                        downloaded += read
-                        if (total > 0L) {
-                            val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
-                            if (pct != lastPercent) {
-                                lastPercent = pct
-                                withContext(Dispatchers.Main) { onProgress(pct) }
+            try {
+                if (conn.responseCode !in 200..299) {
+                    error("Indirme hatasi: HTTP ${conn.responseCode}")
+                }
+                val total = conn.contentLengthLong
+                if (total <= 0L) {
+                    withContext(Dispatchers.Main) { onProgress(-1) }
+                }
+                conn.inputStream.use { input ->
+                    FileOutputStream(target).use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        var downloaded = 0L
+                        var lastPercent = -1
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            output.write(buffer, 0, read)
+                            downloaded += read
+                            if (total > 0L) {
+                                val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
+                                if (pct != lastPercent) {
+                                    lastPercent = pct
+                                    withContext(Dispatchers.Main) { onProgress(pct) }
+                                }
                             }
-                        } else if (lastPercent != -1) {
-                            lastPercent = -1
-                            withContext(Dispatchers.Main) { onProgress(-1) }
                         }
                     }
                 }
+            } catch (err: Exception) {
+                target.delete()
+                throw err
+            } finally {
+                conn.disconnect()
             }
-            conn.disconnect()
             target
         }
     }

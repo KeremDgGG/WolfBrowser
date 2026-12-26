@@ -137,10 +137,6 @@ object BookmarksStore {
                 folderStack.add(unescapeHtml(h3.groupValues[1].trim()))
                 continue
             }
-            if (line.contains("</DL>", ignoreCase = true) && folderStack.isNotEmpty()) {
-                folderStack.removeAt(folderStack.lastIndex)
-                continue
-            }
             val aMatch = aRegex.find(line) ?: aRegexSingle.find(line)
             if (aMatch != null) {
                 val url = unescapeHtml(aMatch.groupValues[1].trim())
@@ -154,6 +150,9 @@ object BookmarksStore {
                         )
                     )
                 }
+            }
+            if (line.contains("</DL>", ignoreCase = true) && folderStack.isNotEmpty()) {
+                folderStack.removeAt(folderStack.lastIndex)
             }
         }
         return out
@@ -212,9 +211,11 @@ object BookmarksStore {
         .replace("\"", "&quot;")
 
     private fun unescapeHtml(text: String): String = text
-        .replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
 }

@@ -398,6 +398,7 @@ class MainActivity : ComponentActivity() {
                         onToggleStrictTracking = { v ->
                             strictTrackingMode = v
                             prefs.strictTrackingMode = v
+                            WolfApp.applyRuntimePreferences(runtime, prefs)
                         },
                         httpsOnlyMode = httpsOnlyMode,
                         onToggleHttpsOnly = { v ->
@@ -409,6 +410,7 @@ class MainActivity : ComponentActivity() {
                         onToggleDoNotTrack = { v ->
                             doNotTrack = v
                             prefs.doNotTrack = v
+                            WolfApp.applyRuntimePreferences(runtime, prefs)
                         },
                         clearOnExit = clearOnExit,
                         onToggleClearOnExit = { v ->
@@ -419,6 +421,7 @@ class MainActivity : ComponentActivity() {
                         onToggleBlockAutoplay = { v ->
                             blockAutoplay = v
                             prefs.blockAutoplay = v
+                            WolfApp.applyRuntimePreferences(runtime, prefs)
                         },
                         tabSleepMinutes = tabSleepMinutes,
                         onSelectTabSleep = { v ->
@@ -481,16 +484,24 @@ class MainActivity : ComponentActivity() {
                             prefs.resetSettings()
                             language = prefs.language
                             themeId = WolfThemeId.fromId(prefs.themeId)
+                            customThemeColors = prefs.loadCustomTheme()
                             fontSizePercent = prefs.fontSizePercent
                             searchEngine = prefs.searchEngine
                             shortcuts = prefs.loadShortcuts()
                             defaultDesktopMode = prefs.defaultDesktopMode
                             javascriptEnabled = prefs.javascriptEnabled
+                            strictTrackingMode = prefs.strictTrackingMode
+                            httpsOnlyMode = prefs.httpsOnlyMode
+                            doNotTrack = prefs.doNotTrack
+                            clearOnExit = prefs.clearOnExit
+                            blockAutoplay = prefs.blockAutoplay
+                            tabSleepMinutes = prefs.tabSleepMinutes
                             downloadMode = prefs.downloadMode
                             showAppLinkIcon = prefs.showAppLinkIcon
                             securePrivateMode = prefs.securePrivateMode
                             trackingProtection = prefs.trackingProtection
                             keepAliveDomains = prefs.keepAliveDomains
+                            tabs.forEach { it.session.settings.useTrackingProtection = trackingProtection }
                             WolfApp.applyRuntimePreferences(runtime, prefs)
                         },
                         onOpenExtensions = {

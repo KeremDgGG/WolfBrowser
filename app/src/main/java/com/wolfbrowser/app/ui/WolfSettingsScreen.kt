@@ -195,8 +195,10 @@ fun WolfSettingsScreen(
         runCatching {
             context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use {
                 it.write(BookmarksStore.exportNetscapeHtml(bookmarks))
-            }
+            } ?: error("stream null")
             infoBanner = if (s.isTurkish) "Yer imleri HTML olarak dışa aktarıldı." else "Bookmarks exported as HTML."
+        }.onFailure {
+            infoBanner = if (s.isTurkish) "Yer imleri HTML olarak dışa aktarılamadı." else "Bookmarks could not be exported as HTML."
         }
     }
 
@@ -207,8 +209,10 @@ fun WolfSettingsScreen(
         runCatching {
             context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use {
                 it.write(BookmarksStore.exportJson(bookmarks))
-            }
+            } ?: error("stream null")
             infoBanner = if (s.isTurkish) "Yer imleri JSON olarak dışa aktarıldı." else "Bookmarks exported as JSON."
+        }.onFailure {
+            infoBanner = if (s.isTurkish) "Yer imleri JSON olarak dışa aktarılamadı." else "Bookmarks could not be exported as JSON."
         }
     }
 
@@ -317,7 +321,11 @@ fun WolfSettingsScreen(
                 SettingsCategoryCard(Icons.Rounded.Palette, s.sectionAppearance, "${themeId.title(s)} • %$fontSizePercent") {
                     selectedCategory = SettingsCategory.APPEARANCE
                 }
-                SettingsCategoryCard(Icons.Rounded.Bookmark, s.sectionBookmarks, "${bookmarks.size} kayıt • Firefox / Chromium") {
+                SettingsCategoryCard(
+                    Icons.Rounded.Bookmark,
+                    s.sectionBookmarks,
+                    if (s.isTurkish) "${bookmarks.size} kayıt • Firefox / Chromium" else "${bookmarks.size} saved • Firefox / Chromium"
+                ) {
                     selectedCategory = SettingsCategory.BOOKMARKS
                 }
                 SettingsCategoryCard(Icons.Rounded.Shield, s.sectionPrivacy, if (httpsOnlyMode) "HTTPS-Only • ${s.trackingTitle}" else s.trackingTitle) {
@@ -374,7 +382,11 @@ fun WolfSettingsScreen(
                                     listOf(BookmarkEntry(title = currentUrl, url = currentUrl))
                                 )
                                 onUpdateBookmarks(merged)
-                                infoBanner = if (added > 0) "Eklendi." else "Zaten kayıtlı."
+                                infoBanner = if (added > 0) {
+                                    if (s.isTurkish) "Eklendi." else "Added."
+                                } else {
+                                    if (s.isTurkish) "Zaten kayıtlı." else "Already saved."
+                                }
                             }
                         },
                         onOpenBookmark = onOpenBookmarkUrl,
@@ -672,6 +684,13 @@ private fun BookmarksSection(
                     }
                 }
             }
+            if (bookmarks.size > 40) {
+                Text(
+                    text = if (s.isTurkish) "... ve ${bookmarks.size - 40} kayıt daha" else "... and ${bookmarks.size - 40} more",
+                    color = colors.onSurfaceVariant,
+                    fontSize = 11.sp
+                )
+            }
         }
     }
 }
@@ -735,7 +754,12 @@ private fun TabsAndPerfSection(
         HorizontalDivider(color = colors.outline.copy(alpha = 0.22f))
         Text(if (s.isTurkish) "Sekme Uyku Süresi" else "Tab Sleep Timeout", color = colors.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val opts = listOf(0 to (if (s.isTurkish) "Kapalı" else "Off"), 15 to "15 dk", 60 to "1 sa", 360 to "6 sa")
+            val opts = listOf(
+                0 to (if (s.isTurkish) "Kapalı" else "Off"),
+                15 to (if (s.isTurkish) "15 dk" else "15m"),
+                60 to (if (s.isTurkish) "1 sa" else "1h"),
+                360 to (if (s.isTurkish) "6 sa" else "6h")
+            )
             items(opts) { (mins, label) ->
                 FilterChip(selected = tabSleepMinutes == mins, onClick = { onSelectTabSleep(mins) }, label = { Text(label, fontSize = 12.sp) })
             }

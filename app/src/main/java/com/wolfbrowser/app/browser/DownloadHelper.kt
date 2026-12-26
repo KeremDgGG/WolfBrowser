@@ -71,8 +71,16 @@ class DownloadHelper(
         val length = headerValue(response.headers, "content-length")?.toLongOrNull() ?: -1L
         val pending = PendingDownload(response, referer, fileName, mime, length)
 
+        val setPending: (PendingDownload) -> Unit = { next ->
+            val old = pendingPrompt.value
+            if (old != null && old !== next) {
+                scope.launch { runCatching { old.response.body?.close() } }
+            }
+            pendingPrompt.value = next
+        }
+
         when (mode) {
-            DownloadMode.ASK -> pendingPrompt.value = pending
+            DownloadMode.ASK -> setPending(pending)
             DownloadMode.INTERNAL -> startInternalDownload(pending)
             DownloadMode.ONEDM -> {
                 if (!openInExternalManager(
@@ -81,12 +89,12 @@ class DownloadHelper(
                         "1DM"
                     )
                 ) {
-                    pendingPrompt.value = pending
+                    setPending(pending)
                 }
             }
             DownloadMode.ADM -> {
                 if (!openInExternalManager(pending, listOf("com.dv.adm.pay", "com.dv.adm"), "ADM")) {
-                    pendingPrompt.value = pending
+                    setPending(pending)
                 }
             }
             DownloadMode.SYSTEM -> openSystemChooser(pending)
@@ -113,45 +121,50 @@ class DownloadHelper(
 
         entry.job = scope.launch {
             var targetUri: Uri? = null
+            var targetFile: File? = null
             try {
                 val input = pending.response.body ?: error(s.downloadFailed)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val values = ContentValues().apply {
-                        put(MediaStore.Downloads.DISPLAY_NAME, pending.fileName)
-                        put(MediaStore.Downloads.MIME_TYPE, pending.mimeType)
-                        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-                        put(MediaStore.Downloads.IS_PENDING, 1)
-                    }
-                    val resolver = context.contentResolver
-                    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                        ?: error(s.downloadFailed)
-                    targetUri = uri
-                    resolver.openOutputStream(uri)?.use { out ->
-                        copyStream(input, out, entry)
-                    } ?: error(s.downloadFailed)
-                    val doneValues = ContentValues().apply {
-                        put(MediaStore.Downloads.IS_PENDING, 0)
-                    }
-                    resolver.update(uri, doneValues, null, null)
-                } else {
-                    @Suppress("DEPRECATION")
-                    val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                    dir.mkdirs()
-                    val file = uniqueFile(dir, pending.fileName)
-                    targetUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                    FileOutputStream(file).use { out ->
-                        copyStream(input, out, entry)
+                input.use { inp ->
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val values = ContentValues().apply {
+                            put(MediaStore.Downloads.DISPLAY_NAME, pending.fileName)
+                            put(MediaStore.Downloads.MIME_TYPE, pending.mimeType)
+                            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                            put(MediaStore.Downloads.IS_PENDING, 1)
+                        }
+                        val resolver = context.contentResolver
+                        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                            ?: error(s.downloadFailed)
+                        targetUri = uri
+                        resolver.openOutputStream(uri)?.use { out ->
+                            copyStream(inp, out, entry)
+                        } ?: error(s.downloadFailed)
+                        val doneValues = ContentValues().apply {
+                            put(MediaStore.Downloads.IS_PENDING, 0)
+                        }
+                        resolver.update(uri, doneValues, null, null)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                        dir.mkdirs()
+                        val file = uniqueFile(dir, pending.fileName)
+                        targetFile = file
+                        targetUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                        FileOutputStream(file).use { out ->
+                            copyStream(inp, out, entry)
+                        }
                     }
                 }
-                input.close()
                 withContext(Dispatchers.Main) {
                     entry.savedUri = targetUri
                     entry.status.value = DownloadStatus.COMPLETED
                     statusBanner.value = "${stringsProvider().downloadCompleted}: ${entry.fileName}"
                 }
             } catch (_: CancellationException) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && targetUri != null) {
-                    runCatching { context.contentResolver.delete(targetUri, null, null) }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    targetUri?.let { runCatching { context.contentResolver.delete(it, null, null) } }
+                } else {
+                    runCatching { targetFile?.delete() }
                 }
                 runCatching { pending.response.body?.close() }
                 withContext(Dispatchers.Main) {
@@ -159,8 +172,10 @@ class DownloadHelper(
                     entry.message.value = stringsProvider().downloadCanceled
                 }
             } catch (err: Exception) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && targetUri != null) {
-                    runCatching { context.contentResolver.delete(targetUri, null, null) }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    targetUri?.let { runCatching { context.contentResolver.delete(it, null, null) } }
+                } else {
+                    runCatching { targetFile?.delete() }
                 }
                 runCatching { pending.response.body?.close() }
                 withContext(Dispatchers.Main) {
@@ -300,11 +315,11 @@ class DownloadHelper(
         val disp = headerValue(response.headers, "content-disposition").orEmpty()
         val utf8Match = Regex("filename\\*\\s*=\\s*UTF-8''([^;]+)", RegexOption.IGNORE_CASE).find(disp)
         val rawName = utf8Match?.groupValues?.getOrNull(1)?.let {
-            runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it)
+            runCatching { URLDecoder.decode(it.replace("+", "%2B"), "UTF-8") }.getOrDefault(it)
         } ?: Regex("filename\\s*=\\s*\"?([^\";]+)\"?", RegexOption.IGNORE_CASE).find(disp)?.groupValues?.getOrNull(1)
         ?: runCatching {
             val path = Uri.parse(response.uri).lastPathSegment.orEmpty()
-            URLDecoder.decode(path, "UTF-8")
+            URLDecoder.decode(path.replace("+", "%2B"), "UTF-8")
         }.getOrDefault("")
         val cleaned = rawName.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_")
         return cleaned.ifBlank { "wolf_download_${System.currentTimeMillis()}" }

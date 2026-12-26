@@ -72,6 +72,8 @@ class ExtensionManager(
     val message = mutableStateOf<String?>(null)
     val pendingInstallPrompt = mutableStateOf<InstallPromptRequest?>(null)
     val activePopup = mutableStateOf<ExtensionPopupState?>(null)
+    @Volatile
+    private var installCanceledByUser = false
 
     init {
         installVersionSafePromptDelegate()
@@ -105,8 +107,11 @@ class ExtensionManager(
                                 onDecision = { allow, allowPrivate ->
                                     pendingInstallPrompt.value = null
                                     if (!allow) {
+                                        installCanceledByUser = true
                                         isBusy.value = false
                                         message.value = null
+                                    } else {
+                                        installCanceledByUser = false
                                     }
                                     val targetClass = resolvePromptTargetClass(method.name, method.genericReturnType)
                                     val value = buildPromptResponse(targetClass, allow, allowPrivate, dataPerms)
@@ -520,6 +525,7 @@ class ExtensionManager(
             message.value = s.extensionInvalidUrl
             return
         }
+        installCanceledByUser = false
         if (normalized.startsWith("file://", true)) {
             installFileUri(normalized, null)
             return
@@ -559,23 +565,29 @@ class ExtensionManager(
                 )
                 setRequestProperty("Accept", "application/x-xpinstall,*/*")
             }
-            val code = conn.responseCode
-            if (code in 300..399) {
-                val loc = conn.getHeaderField("Location")
+            var nextUrl: String? = null
+            try {
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    val loc = conn.getHeaderField("Location")
+                    if (loc.isNullOrBlank()) error("HTTP $code")
+                    nextUrl = URL(URL(current), loc).toString()
+                } else {
+                    if (code !in 200..299) {
+                        error("HTTP $code")
+                    }
+                    conn.inputStream.use { input ->
+                        FileOutputStream(dest).use { out -> input.copyTo(out) }
+                    }
+                }
+            } finally {
                 conn.disconnect()
-                if (loc.isNullOrBlank()) error("HTTP $code")
-                current = URL(URL(current), loc).toString()
+            }
+            if (nextUrl != null) {
+                current = nextUrl
                 hops++
                 continue
             }
-            if (code !in 200..299) {
-                conn.disconnect()
-                error("HTTP $code")
-            }
-            conn.inputStream.use { input ->
-                FileOutputStream(dest).use { out -> input.copyTo(out) }
-            }
-            conn.disconnect()
             if (dest.length() < 4) {
                 dest.delete()
                 error("Dosya bos dondu / Empty file")
@@ -606,7 +618,12 @@ class ExtensionManager(
                 },
                 { err ->
                     isBusy.value = false
-                    message.value = "${stringsProvider().extensionFailed}: ${formatError(err)} (${formatError(priorError)})"
+                    if (installCanceledByUser) {
+                        installCanceledByUser = false
+                        message.value = null
+                    } else {
+                        message.value = "${stringsProvider().extensionFailed}: ${formatError(err)} (${formatError(priorError)})"
+                    }
                 }
             )
         }.onFailure { err ->
@@ -630,7 +647,12 @@ class ExtensionManager(
                     { err ->
                         tempFile?.delete()
                         isBusy.value = false
-                        message.value = "${stringsProvider().extensionFailed}: ${formatError(err)}"
+                        if (installCanceledByUser) {
+                            installCanceledByUser = false
+                            message.value = null
+                        } else {
+                            message.value = "${stringsProvider().extensionFailed}: ${formatError(err)}"
+                        }
                     }
                 )
             }.onFailure { err ->
@@ -643,6 +665,7 @@ class ExtensionManager(
 
     fun installFromLocalUri(uri: Uri) {
         val s = stringsProvider()
+        installCanceledByUser = false
         isBusy.value = true
         message.value = s.extensionDownloading
         scope.launch {
@@ -668,21 +691,26 @@ class ExtensionManager(
     fun toggleEnabled(ext: WebExtension, enable: Boolean) {
         isBusy.value = true
         mainHandler.post {
-            val op = if (enable) {
-                controller.enable(ext, WebExtensionController.EnableSource.USER)
-            } else {
-                controller.disable(ext, WebExtensionController.EnableSource.USER)
-            }
-            op.accept(
-                {
-                    isBusy.value = false
-                    refresh()
-                },
-                { err ->
-                    isBusy.value = false
-                    message.value = "${stringsProvider().extensionToggleError}: ${formatError(err)}"
+            runCatching {
+                val op = if (enable) {
+                    controller.enable(ext, WebExtensionController.EnableSource.USER)
+                } else {
+                    controller.disable(ext, WebExtensionController.EnableSource.USER)
                 }
-            )
+                op.accept(
+                    {
+                        isBusy.value = false
+                        refresh()
+                    },
+                    { err ->
+                        isBusy.value = false
+                        message.value = "${stringsProvider().extensionToggleError}: ${formatError(err)}"
+                    }
+                )
+            }.onFailure { err ->
+                isBusy.value = false
+                message.value = "${stringsProvider().extensionToggleError}: ${formatError(err)}"
+            }
         }
     }
 
@@ -690,19 +718,24 @@ class ExtensionManager(
         val name = ext.metaData.name ?: ext.id
         isBusy.value = true
         mainHandler.post {
-            controller.uninstall(ext).accept(
-                {
-                    isBusy.value = false
-                    actionStates.remove(ext.id)
-                    icons.remove(ext.id)
-                    message.value = "${stringsProvider().extensionRemoved}: $name"
-                    refresh()
-                },
-                { err ->
-                    isBusy.value = false
-                    message.value = "${stringsProvider().extensionRemoveError}: ${formatError(err)}"
-                }
-            )
+            runCatching {
+                controller.uninstall(ext).accept(
+                    {
+                        isBusy.value = false
+                        actionStates.remove(ext.id)
+                        icons.remove(ext.id)
+                        message.value = "${stringsProvider().extensionRemoved}: $name"
+                        refresh()
+                    },
+                    { err ->
+                        isBusy.value = false
+                        message.value = "${stringsProvider().extensionRemoveError}: ${formatError(err)}"
+                    }
+                )
+            }.onFailure { err ->
+                isBusy.value = false
+                message.value = "${stringsProvider().extensionRemoveError}: ${formatError(err)}"
+            }
         }
     }
 

@@ -299,7 +299,14 @@ fun WolfBrowserScreen(
     } else {
         colors.outline.copy(alpha = visuals.borderAlpha)
     }
-    val clipText = clipboard.getText()?.text?.trim().orEmpty()
+    var clipText by remember { mutableStateOf("") }
+    LaunchedEffect(isHome, editingUrl, activeTab.id) {
+        clipText = if (isHome || editingUrl) {
+            runCatching { clipboard.getText()?.text?.trim().orEmpty() }.getOrDefault("")
+        } else {
+            ""
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -1151,7 +1158,7 @@ private fun WolfHomeView(
                                 .background(accent.copy(alpha = 0.18f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(site.label.first().uppercase(), color = accent, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            Text(site.label.firstOrNull()?.uppercase() ?: "?", color = accent, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                         }
                         Spacer(Modifier.height(8.dp))
                         Text(site.label, color = colors.onSurface, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
