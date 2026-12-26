@@ -1,26 +1,38 @@
 package com.wolfbrowser.app
 
+import android.app.ActivityManager
 import android.app.Application
 import android.content.Context
+import android.os.Build
+import android.os.Process
 import android.util.Log
 import com.wolfbrowser.app.data.PreferencesStore
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 
 class WolfApp : Application() {
-    override fun onCreate() {
-        super.onCreate()
-        getRuntime(this)
-    }
-
     companion object {
         @Volatile
         private var runtimeInstance: GeckoRuntime? = null
 
+        fun isMainProcess(context: Context): Boolean {
+            val processName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                Application.getProcessName()
+            } else {
+                val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                am?.runningAppProcesses?.firstOrNull { it.pid == Process.myPid() }?.processName
+            }
+            return processName == null || processName == context.packageName
+        }
+
         fun getRuntime(context: Context): GeckoRuntime {
+            val appContext = context.applicationContext
+            check(isMainProcess(appContext)) {
+                "GeckoRuntime yalnizca ana surecte olusturulabilir"
+            }
             runtimeInstance?.let { return it }
             return synchronized(this) {
-                runtimeInstance ?: createRuntime(context.applicationContext).also {
+                runtimeInstance ?: createRuntime(appContext).also {
                     runtimeInstance = it
                 }
             }
@@ -33,7 +45,6 @@ class WolfApp : Application() {
                 .consoleOutput(BuildConfig.DEBUG)
 
             invokeBoolSetter(builder, "aboutConfigEnabled", true)
-            invokeBoolSetter(builder, "extensionsProcessEnabled", true)
             invokeBoolSetter(builder, "extensionsWebAPIEnabled", true)
             invokeBoolSetter(builder, "automaticFontSizeAdjustment", false)
             invokeFloatSetter(builder, "fontSizeFactor", prefs.fontSizePercent / 100f)
@@ -50,7 +61,7 @@ class WolfApp : Application() {
             runCatching {
                 target.javaClass.getMethod(name, Boolean::class.javaPrimitiveType).invoke(target, value)
             }.onFailure {
-                Log.w("WolfApp", "Ayar uygulanamadı: $name (${it.message})")
+                Log.w("WolfApp", "Ayar uygulanamadi: $name (${it.message})")
             }
         }
 
@@ -58,7 +69,7 @@ class WolfApp : Application() {
             runCatching {
                 target.javaClass.getMethod(name, Float::class.javaPrimitiveType).invoke(target, value)
             }.onFailure {
-                Log.w("WolfApp", "Ayar uygulanamadı: $name (${it.message})")
+                Log.w("WolfApp", "Ayar uygulanamadi: $name (${it.message})")
             }
         }
     }
