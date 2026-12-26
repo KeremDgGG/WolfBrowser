@@ -154,7 +154,12 @@ data class WolfStrings(
     val themePurpleTitle: String,
     val themePurpleDesc: String,
     val themeCyberTitle: String,
-    val themeCyberDesc: String
+    val themeCyberDesc: String,
+    val themeAyYildizTitle: String,
+    val themeAyYildizDesc: String,
+    val themeCustomTitle: String,
+    val themeCustomDesc: String,
+    val sectionBookmarks: String
 )
 
 private val TurkishStrings = WolfStrings(
@@ -286,7 +291,7 @@ private val TurkishStrings = WolfStrings(
     resetSettingsDone = "Ayarlar sıfırlandı.",
     settingsSearchHint = "Ayarlarda ara",
     themeBozkurtTitle = "Bozkurt",
-    themeBozkurtDesc = "Göktürk mavisi, çelik ve altın",
+    themeBozkurtDesc = "Göktürk mavisi, al ve altın",
     themeOledTitle = "OLED Gece",
     themeOledDesc = "Tam siyah ve buz mavisi",
     themeDynamicTitle = "One UI Dinamik",
@@ -298,7 +303,12 @@ private val TurkishStrings = WolfStrings(
     themePurpleTitle = "Gece Moru",
     themePurpleDesc = "Koyu zemin ve mor vurgu",
     themeCyberTitle = "Siber Neon",
-    themeCyberDesc = "Petrol ve camgöbeği"
+    themeCyberDesc = "Petrol ve camgöbeği",
+    themeAyYildizTitle = "Ay-Yıldız",
+    themeAyYildizDesc = "Bayrak kırmızısı ve sıcak beyaz",
+    themeCustomTitle = "Özel Tema",
+    themeCustomDesc = "Kendi renklerini oluştur",
+    sectionBookmarks = "Yer İmleri ve Yedekleme"
 )
 
 private val EnglishStrings = WolfStrings(
@@ -430,7 +440,7 @@ private val EnglishStrings = WolfStrings(
     resetSettingsDone = "Settings reset to defaults.",
     settingsSearchHint = "Search settings",
     themeBozkurtTitle = "Grey Wolf",
-    themeBozkurtDesc = "Göktürk blue, steel & gold",
+    themeBozkurtDesc = "Göktürk blue, crimson & gold",
     themeOledTitle = "OLED Night",
     themeOledDesc = "Pure black and ice blue",
     themeDynamicTitle = "One UI Dynamic",
@@ -442,7 +452,12 @@ private val EnglishStrings = WolfStrings(
     themePurpleTitle = "Midnight Purple",
     themePurpleDesc = "Dark slate and violet accent",
     themeCyberTitle = "Cyber Neon",
-    themeCyberDesc = "Deep petrol and cyan"
+    themeCyberDesc = "Deep petrol and cyan",
+    themeAyYildizTitle = "Crescent Star",
+    themeAyYildizDesc = "Crimson red & warm white",
+    themeCustomTitle = "Custom Theme",
+    themeCustomDesc = "Build your own palette",
+    sectionBookmarks = "Bookmarks & Backup"
 )
 
 fun resolveWolfStrings(language: AppLanguage): WolfStrings {

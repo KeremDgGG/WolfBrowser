@@ -2,6 +2,7 @@ package com.wolfbrowser.app.data
 
 import android.content.Context
 import android.net.Uri
+import com.wolfbrowser.app.theme.CustomThemeColors
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -75,6 +76,38 @@ class PreferencesStore(context: Context) {
         get() = prefs.getString("theme_id", "bozkurt") ?: "bozkurt"
         set(value) { prefs.edit().putString("theme_id", value).apply() }
 
+    var customBgHex: Long
+        get() = prefs.getLong("custom_bg_hex", 0xFF0A0F14)
+        set(value) { prefs.edit().putLong("custom_bg_hex", value).apply() }
+
+    var customSurfaceHex: Long
+        get() = prefs.getLong("custom_surface_hex", 0xFF141E28)
+        set(value) { prefs.edit().putLong("custom_surface_hex", value).apply() }
+
+    var customAccentHex: Long
+        get() = prefs.getLong("custom_accent_hex", 0xFFE63946)
+        set(value) { prefs.edit().putLong("custom_accent_hex", value).apply() }
+
+    var customTextHex: Long
+        get() = prefs.getLong("custom_text_hex", 0xFFF1F5F9)
+        set(value) { prefs.edit().putLong("custom_text_hex", value).apply() }
+
+    fun loadCustomTheme(): CustomThemeColors = CustomThemeColors(
+        bgHex = customBgHex,
+        surfaceHex = customSurfaceHex,
+        accentHex = customAccentHex,
+        textHex = customTextHex
+    )
+
+    fun saveCustomTheme(colors: CustomThemeColors) {
+        prefs.edit()
+            .putLong("custom_bg_hex", colors.bgHex)
+            .putLong("custom_surface_hex", colors.surfaceHex)
+            .putLong("custom_accent_hex", colors.accentHex)
+            .putLong("custom_text_hex", colors.textHex)
+            .apply()
+    }
+
     var language: AppLanguage
         get() = AppLanguage.fromId(prefs.getString("app_language", AppLanguage.SYSTEM.id))
         set(value) { prefs.edit().putString("app_language", value.id).apply() }
@@ -94,6 +127,30 @@ class PreferencesStore(context: Context) {
     var trackingProtection: Boolean
         get() = prefs.getBoolean("tracking_protection", true)
         set(value) { prefs.edit().putBoolean("tracking_protection", value).apply() }
+
+    var strictTrackingMode: Boolean
+        get() = prefs.getBoolean("strict_tracking_mode", false)
+        set(value) { prefs.edit().putBoolean("strict_tracking_mode", value).apply() }
+
+    var httpsOnlyMode: Boolean
+        get() = prefs.getBoolean("https_only_mode", true)
+        set(value) { prefs.edit().putBoolean("https_only_mode", value).apply() }
+
+    var doNotTrack: Boolean
+        get() = prefs.getBoolean("do_not_track", true)
+        set(value) { prefs.edit().putBoolean("do_not_track", value).apply() }
+
+    var clearOnExit: Boolean
+        get() = prefs.getBoolean("clear_on_exit", false)
+        set(value) { prefs.edit().putBoolean("clear_on_exit", value).apply() }
+
+    var blockAutoplay: Boolean
+        get() = prefs.getBoolean("block_autoplay", false)
+        set(value) { prefs.edit().putBoolean("block_autoplay", value).apply() }
+
+    var tabSleepMinutes: Int
+        get() = prefs.getInt("tab_sleep_minutes", 0)
+        set(value) { prefs.edit().putInt("tab_sleep_minutes", value).apply() }
 
     var defaultDesktopMode: Boolean
         get() = prefs.getBoolean("default_desktop_mode", false)

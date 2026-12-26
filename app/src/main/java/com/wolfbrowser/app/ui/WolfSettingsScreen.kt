@@ -1,8 +1,12 @@
 package com.wolfbrowser.app.ui
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,6 +33,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
@@ -36,10 +42,13 @@ import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PlayDisabled
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Security
@@ -83,11 +92,14 @@ import androidx.compose.ui.unit.sp
 import com.wolfbrowser.app.BuildConfig
 import com.wolfbrowser.app.browser.AppLinkResolver
 import com.wolfbrowser.app.data.AppLanguage
+import com.wolfbrowser.app.data.BookmarkEntry
+import com.wolfbrowser.app.data.BookmarksStore
 import com.wolfbrowser.app.data.DownloadMode
 import com.wolfbrowser.app.data.QuickShortcut
 import com.wolfbrowser.app.data.SearchEngine
 import com.wolfbrowser.app.data.WolfStrings
 import com.wolfbrowser.app.data.normalizeDomain
+import com.wolfbrowser.app.theme.CustomThemeColors
 import com.wolfbrowser.app.theme.LocalWolfVisuals
 import com.wolfbrowser.app.theme.WolfThemeId
 import com.wolfbrowser.app.update.ReleaseInfo
@@ -95,7 +107,7 @@ import com.wolfbrowser.app.update.UpdateState
 import kotlin.math.roundToInt
 
 private enum class SettingsCategory {
-    GENERAL, APPEARANCE, SEARCH_HOME, TABS_PERF, PRIVACY, DOWNLOADS_APPS, EXTENSIONS, ABOUT
+    GENERAL, APPEARANCE, BOOKMARKS, SEARCH_HOME, TABS_PERF, PRIVACY, DOWNLOADS_APPS, EXTENSIONS, ABOUT
 }
 
 @Composable
@@ -104,11 +116,28 @@ fun WolfSettingsScreen(
     currentUrl: String,
     language: AppLanguage,
     themeId: WolfThemeId,
+    customThemeColors: CustomThemeColors,
+    onUpdateCustomTheme: (CustomThemeColors) -> Unit,
+    bookmarks: List<BookmarkEntry>,
+    onUpdateBookmarks: (List<BookmarkEntry>) -> Unit,
+    onOpenBookmarkUrl: (String) -> Unit,
     fontSizePercent: Int,
     searchEngine: SearchEngine,
     shortcuts: List<QuickShortcut>,
     defaultDesktopMode: Boolean,
     javascriptEnabled: Boolean,
+    strictTrackingMode: Boolean,
+    onToggleStrictTracking: (Boolean) -> Unit,
+    httpsOnlyMode: Boolean,
+    onToggleHttpsOnly: (Boolean) -> Unit,
+    doNotTrack: Boolean,
+    onToggleDoNotTrack: (Boolean) -> Unit,
+    clearOnExit: Boolean,
+    onToggleClearOnExit: (Boolean) -> Unit,
+    blockAutoplay: Boolean,
+    onToggleBlockAutoplay: (Boolean) -> Unit,
+    tabSleepMinutes: Int,
+    onSelectTabSleep: (Int) -> Unit,
     downloadMode: DownloadMode,
     showAppLinkIcon: Boolean,
     securePrivateMode: Boolean,
@@ -137,11 +166,51 @@ fun WolfSettingsScreen(
     onDownloadUpdate: (ReleaseInfo) -> Unit,
     onInstallUpdate: (UpdateState.ReadyToInstall) -> Unit
 ) {
+    val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
     var selectedCategory by remember { mutableStateOf<SettingsCategory?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var infoBanner by remember { mutableStateOf<String?>(null) }
     var confirmReset by remember { mutableStateOf(false) }
+
+    val importBookmarksLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            val content = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            val parsed = BookmarksStore.importFromContent(content)
+            val (merged, addedCount) = BookmarksStore.merge(bookmarks, parsed)
+            onUpdateBookmarks(merged)
+            infoBanner = if (s.isTurkish) "$addedCount yeni yer imi içe aktarıldı (Toplam: ${merged.size})." else "Imported $addedCount bookmarks (Total: ${merged.size})."
+        }.onFailure {
+            infoBanner = if (s.isTurkish) "Yer imi dosyası okunamadı." else "Could not read bookmarks file."
+        }
+    }
+
+    val exportHtmlLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/html")
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use {
+                it.write(BookmarksStore.exportNetscapeHtml(bookmarks))
+            }
+            infoBanner = if (s.isTurkish) "Yer imleri HTML olarak dışa aktarıldı." else "Bookmarks exported as HTML."
+        }
+    }
+
+    val exportJsonLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use {
+                it.write(BookmarksStore.exportJson(bookmarks))
+            }
+            infoBanner = if (s.isTurkish) "Yer imleri JSON olarak dışa aktarıldı." else "Bookmarks exported as JSON."
+        }
+    }
 
     BackHandler {
         when {
@@ -155,6 +224,7 @@ fun WolfSettingsScreen(
         null -> s.settings
         SettingsCategory.GENERAL -> s.sectionGeneral
         SettingsCategory.APPEARANCE -> s.sectionAppearance
+        SettingsCategory.BOOKMARKS -> s.sectionBookmarks
         SettingsCategory.SEARCH_HOME -> s.sectionSearchAndHome
         SettingsCategory.TABS_PERF -> s.sectionTabsAndPerf
         SettingsCategory.PRIVACY -> s.sectionPrivacy
@@ -181,20 +251,10 @@ fun WolfSettingsScreen(
                     .padding(horizontal = 8.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(
-                    onClick = {
-                        if (selectedCategory != null) selectedCategory = null else onClose()
-                    }
-                ) {
+                IconButton(onClick = { if (selectedCategory != null) selectedCategory = null else onClose() }) {
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, s.back, tint = colors.onSurface)
                 }
-                Text(
-                    text = headerTitle,
-                    color = colors.onSurface,
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f)
-                )
+                Text(headerTitle, color = colors.onSurface, fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             }
         }
 
@@ -254,26 +314,29 @@ fun WolfSettingsScreen(
                     AppLanguage.TR -> s.langTr
                     AppLanguage.EN -> s.langEn
                 }
-                SettingsCategoryCard(Icons.Rounded.Language, s.sectionGeneral, langSummary) {
-                    selectedCategory = SettingsCategory.GENERAL
-                }
                 SettingsCategoryCard(Icons.Rounded.Palette, s.sectionAppearance, "${themeId.title(s)} • %$fontSizePercent") {
                     selectedCategory = SettingsCategory.APPEARANCE
                 }
-                SettingsCategoryCard(Icons.Rounded.Search, s.sectionSearchAndHome, "${searchEngine.label} • ${shortcuts.size}") {
-                    selectedCategory = SettingsCategory.SEARCH_HOME
+                SettingsCategoryCard(Icons.Rounded.Bookmark, s.sectionBookmarks, "${bookmarks.size} kayıt • Firefox / Chromium") {
+                    selectedCategory = SettingsCategory.BOOKMARKS
+                }
+                SettingsCategoryCard(Icons.Rounded.Shield, s.sectionPrivacy, if (httpsOnlyMode) "HTTPS-Only • ${s.trackingTitle}" else s.trackingTitle) {
+                    selectedCategory = SettingsCategory.PRIVACY
                 }
                 SettingsCategoryCard(Icons.Rounded.Speed, s.sectionTabsAndPerf, "${s.keepAliveTitle}: ${keepAliveDomains.size}") {
                     selectedCategory = SettingsCategory.TABS_PERF
                 }
-                SettingsCategoryCard(Icons.Rounded.Shield, s.sectionPrivacy, if (trackingProtection) s.trackingTitle else s.clearDataTitle) {
-                    selectedCategory = SettingsCategory.PRIVACY
+                SettingsCategoryCard(Icons.Rounded.Search, s.sectionSearchAndHome, "${searchEngine.label} • ${shortcuts.size}") {
+                    selectedCategory = SettingsCategory.SEARCH_HOME
                 }
                 SettingsCategoryCard(Icons.Rounded.Download, s.sectionDownloadsAndApps, downloadMode.label(s)) {
                     selectedCategory = SettingsCategory.DOWNLOADS_APPS
                 }
                 SettingsCategoryCard(Icons.Rounded.Extension, s.sectionExtensions, "$installedExtensionCount") {
                     selectedCategory = SettingsCategory.EXTENSIONS
+                }
+                SettingsCategoryCard(Icons.Rounded.Language, s.sectionGeneral, langSummary) {
+                    selectedCategory = SettingsCategory.GENERAL
                 }
                 SettingsCategoryCard(
                     icon = Icons.Rounded.Info,
@@ -285,96 +348,93 @@ fun WolfSettingsScreen(
                 }
             } else {
                 val show: (SettingsCategory, List<String>) -> Boolean = { cat, keywords ->
-                    if (selectedCategory != null) {
-                        selectedCategory == cat
-                    } else {
-                        keywords.any { it.lowercase().contains(q) }
-                    }
+                    if (selectedCategory != null) selectedCategory == cat else keywords.any { it.lowercase().contains(q) }
                 }
 
-                if (show(SettingsCategory.GENERAL, listOf(s.sectionGeneral, s.languageLabel, s.resetSettings, "dil", "language", "reset", "sıfırla"))) {
-                    GeneralSection(
-                        s = s,
-                        language = language,
-                        onSelectLanguage = onSelectLanguage,
-                        onRequestReset = { confirmReset = true }
-                    )
-                }
-
-                if (show(SettingsCategory.APPEARANCE, listOf(s.sectionAppearance, s.themesLabel, s.fontSizeLabel, "tema", "theme", "bozkurt", "yazı", "font"))) {
+                if (show(SettingsCategory.APPEARANCE, listOf(s.sectionAppearance, s.themesLabel, "tema", "bozkurt", "ay-yıldız", "özel", "renk", "font"))) {
                     AppearanceSection(
                         s = s,
                         themeId = themeId,
+                        customColors = customThemeColors,
                         fontSizePercent = fontSizePercent,
                         onSelectTheme = onSelectTheme,
+                        onUpdateCustomTheme = onUpdateCustomTheme,
                         onChangeFontSize = onChangeFontSize
                     )
                 }
-
-                if (show(SettingsCategory.SEARCH_HOME, listOf(s.sectionSearchAndHome, s.searchEngineLabel, s.shortcutsLabel, "google", "duckduckgo", "kısayol", "shortcut"))) {
-                    SearchAndHomeSection(
-                        s = s,
-                        searchEngine = searchEngine,
-                        shortcuts = shortcuts,
-                        onSelectSearchEngine = onSelectSearchEngine,
-                        onUpdateShortcuts = onUpdateShortcuts
-                    )
-                }
-
-                if (show(SettingsCategory.TABS_PERF, listOf(s.sectionTabsAndPerf, s.defaultDesktopTitle, s.javascriptTitle, s.keepAliveTitle, "masaüstü", "desktop", "javascript", "erolabs"))) {
-                    TabsAndPerfSection(
+                if (show(SettingsCategory.BOOKMARKS, listOf(s.sectionBookmarks, "yer imi", "bookmark", "firefox", "chrome", "brave", "yedek", "export", "import"))) {
+                    BookmarksSection(
                         s = s,
                         currentUrl = currentUrl,
-                        defaultDesktopMode = defaultDesktopMode,
-                        javascriptEnabled = javascriptEnabled,
-                        keepAliveDomains = keepAliveDomains,
-                        onToggleDefaultDesktop = onToggleDefaultDesktop,
-                        onToggleJavascript = onToggleJavascript,
-                        onUpdateKeepAliveDomains = onUpdateKeepAliveDomains
+                        bookmarks = bookmarks,
+                        onAddCurrent = {
+                            if (currentUrl != "wolf://home") {
+                                val (merged, added) = BookmarksStore.merge(
+                                    bookmarks,
+                                    listOf(BookmarkEntry(title = currentUrl, url = currentUrl))
+                                )
+                                onUpdateBookmarks(merged)
+                                infoBanner = if (added > 0) "Eklendi." else "Zaten kayıtlı."
+                            }
+                        },
+                        onOpenBookmark = onOpenBookmarkUrl,
+                        onDeleteBookmark = { item -> onUpdateBookmarks(bookmarks.filterNot { it.id == item.id }) },
+                        onImportClick = { importBookmarksLauncher.launch(arrayOf("text/html", "application/json", "*/*")) },
+                        onExportHtmlClick = { exportHtmlLauncher.launch("wolf_bookmarks.html") },
+                        onExportJsonClick = { exportJsonLauncher.launch("wolf_bookmarks.json") }
                     )
                 }
-
-                if (show(SettingsCategory.PRIVACY, listOf(s.sectionPrivacy, s.securePrivateTitle, s.trackingTitle, s.clearDataTitle, "gizli", "private", "takipçi", "çerez"))) {
+                if (show(SettingsCategory.PRIVACY, listOf(s.sectionPrivacy, "https", "dnt", "izleyici", "gizlilik", "çıkış", "temizle"))) {
                     PrivacySection(
                         s = s,
                         securePrivateMode = securePrivateMode,
                         trackingProtection = trackingProtection,
+                        strictTrackingMode = strictTrackingMode,
+                        httpsOnlyMode = httpsOnlyMode,
+                        doNotTrack = doNotTrack,
+                        clearOnExit = clearOnExit,
                         onToggleSecurePrivate = onToggleSecurePrivate,
                         onToggleTrackingProtection = onToggleTrackingProtection,
+                        onToggleStrictTracking = onToggleStrictTracking,
+                        onToggleHttpsOnly = onToggleHttpsOnly,
+                        onToggleDoNotTrack = onToggleDoNotTrack,
+                        onToggleClearOnExit = onToggleClearOnExit,
                         onClearBrowsingData = {
                             onClearBrowsingData()
                             infoBanner = s.clearDataDone
                         }
                     )
                 }
-
-                if (show(SettingsCategory.DOWNLOADS_APPS, listOf(s.sectionDownloadsAndApps, s.downloadManagerTitle, s.showAppLinkTitle, "1dm", "adm", "youtube", "pixiv", "indirme"))) {
-                    DownloadsAndAppsSection(
+                if (show(SettingsCategory.TABS_PERF, listOf(s.sectionTabsAndPerf, "uyku", "autoplay", "masaüstü", "javascript", "erolabs"))) {
+                    TabsAndPerfSection(
                         s = s,
-                        downloadMode = downloadMode,
-                        showAppLinkIcon = showAppLinkIcon,
-                        onSelectDownloadMode = onSelectDownloadMode,
-                        onToggleShowAppLink = onToggleShowAppLink
+                        currentUrl = currentUrl,
+                        defaultDesktopMode = defaultDesktopMode,
+                        javascriptEnabled = javascriptEnabled,
+                        blockAutoplay = blockAutoplay,
+                        tabSleepMinutes = tabSleepMinutes,
+                        keepAliveDomains = keepAliveDomains,
+                        onToggleDefaultDesktop = onToggleDefaultDesktop,
+                        onToggleJavascript = onToggleJavascript,
+                        onToggleBlockAutoplay = onToggleBlockAutoplay,
+                        onSelectTabSleep = onSelectTabSleep,
+                        onUpdateKeepAliveDomains = onUpdateKeepAliveDomains
                     )
                 }
-
-                if (show(SettingsCategory.EXTENSIONS, listOf(s.sectionExtensions, s.openFirefoxStore, s.openExtensionsManager, "eklenti", "firefox", "ublock", "xpi"))) {
-                    ExtensionsSection(
-                        s = s,
-                        installedCount = installedExtensionCount,
-                        onOpenExtensions = onOpenExtensions,
-                        onOpenFirefoxStore = onOpenFirefoxStore
-                    )
+                if (show(SettingsCategory.SEARCH_HOME, listOf(s.sectionSearchAndHome, "arama", "google", "kısayol"))) {
+                    SearchAndHomeSection(s, searchEngine, shortcuts, onSelectSearchEngine, onUpdateShortcuts)
                 }
-
-                if (show(SettingsCategory.ABOUT, listOf(s.sectionAbout, s.appUpdateTitle, s.checkUpdates, "sürüm", "version", "güncelle", "update"))) {
-                    AboutSection(
-                        s = s,
-                        updateState = updateState,
-                        onCheckUpdates = onCheckUpdates,
-                        onDownloadUpdate = onDownloadUpdate,
-                        onInstallUpdate = onInstallUpdate
-                    )
+                if (show(SettingsCategory.DOWNLOADS_APPS, listOf(s.sectionDownloadsAndApps, "1dm", "adm", "youtube", "morphe", "indirme"))) {
+                    DownloadsAndAppsSection(s, downloadMode, showAppLinkIcon, onSelectDownloadMode, onToggleShowAppLink)
+                }
+                if (show(SettingsCategory.EXTENSIONS, listOf(s.sectionExtensions, "eklenti", "firefox", "xpi"))) {
+                    ExtensionsSection(s, installedExtensionCount, onOpenExtensions, onOpenFirefoxStore)
+                }
+                if (show(SettingsCategory.GENERAL, listOf(s.sectionGeneral, "dil", "sıfırla", "reset"))) {
+                    GeneralSection(s, language, onSelectLanguage) { confirmReset = true }
+                }
+                if (show(SettingsCategory.ABOUT, listOf(s.sectionAbout, "sürüm", "güncelle"))) {
+                    AboutSection(s, updateState, onCheckUpdates, onDownloadUpdate, onInstallUpdate)
                 }
             }
             Spacer(Modifier.height(20.dp))
@@ -386,17 +446,13 @@ fun WolfSettingsScreen(
             onDismissRequest = { confirmReset = false },
             title = { Text(s.resetSettings) },
             confirmButton = {
-                Button(
-                    onClick = {
-                        confirmReset = false
-                        onResetSettings()
-                        infoBanner = s.resetSettingsDone
-                    }
-                ) { Text(s.resetSettings) }
+                Button(onClick = {
+                    confirmReset = false
+                    onResetSettings()
+                    infoBanner = s.resetSettingsDone
+                }) { Text(s.resetSettings) }
             },
-            dismissButton = {
-                TextButton(onClick = { confirmReset = false }) { Text(s.cancel) }
-            }
+            dismissButton = { TextButton(onClick = { confirmReset = false }) { Text(s.cancel) } }
         )
     }
 }
@@ -411,29 +467,16 @@ private fun SettingsCategoryCard(
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
         shape = RoundedCornerShape(16.dp),
         color = colors.surface,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (highlight) colors.primary.copy(alpha = 0.7f) else colors.outline.copy(alpha = 0.28f)
-        )
+        border = BorderStroke(1.dp, if (highlight) colors.primary.copy(alpha = 0.7f) else colors.outline.copy(alpha = 0.28f))
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Row(modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(colors.primary.copy(alpha = 0.14f)),
+                modifier = Modifier.size(38.dp).clip(RoundedCornerShape(11.dp)).background(colors.primary.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center
-            ) {
-                Icon(icon, null, tint = colors.primary, modifier = Modifier.size(20.dp))
-            }
+            ) { Icon(icon, null, tint = colors.primary, modifier = Modifier.size(20.dp)) }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(title, color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
@@ -453,44 +496,9 @@ private fun SectionCard(title: String, content: @Composable () -> Unit) {
         color = colors.surface,
         border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.28f))
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(title, color = colors.primary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
             content()
-        }
-    }
-}
-
-@Composable
-private fun GeneralSection(
-    s: WolfStrings,
-    language: AppLanguage,
-    onSelectLanguage: (AppLanguage) -> Unit,
-    onRequestReset: () -> Unit
-) {
-    SectionCard(s.sectionGeneral) {
-        Text(s.languageLabel, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val options = listOf(
-                AppLanguage.SYSTEM to s.langSystem,
-                AppLanguage.TR to s.langTr,
-                AppLanguage.EN to s.langEn
-            )
-            items(options) { (code, label) ->
-                FilterChip(
-                    selected = language == code,
-                    onClick = { onSelectLanguage(code) },
-                    label = { Text(label, fontSize = 12.sp) }
-                )
-            }
-        }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
-        OutlinedButton(onClick = onRequestReset, modifier = Modifier.fillMaxWidth()) {
-            Icon(Icons.Rounded.RestartAlt, null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(s.resetSettings)
         }
     }
 }
@@ -499,65 +507,83 @@ private fun GeneralSection(
 private fun AppearanceSection(
     s: WolfStrings,
     themeId: WolfThemeId,
+    customColors: CustomThemeColors,
     fontSizePercent: Int,
     onSelectTheme: (WolfThemeId) -> Unit,
+    onUpdateCustomTheme: (CustomThemeColors) -> Unit,
     onChangeFontSize: (Int) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     val visuals = LocalWolfVisuals.current
+    val bgPalette = listOf(0xFF000000L, 0xFF071019L, 0xFF160609L, 0xFF0D0A14L, 0xFF121417L, 0xFFF6F4EFL)
+    val accentPalette = listOf(0xFFE30A17L, 0xFF1DC4E8L, 0xFFD9B45AL, 0xFF00E5D4L, 0xFFB388FFL, 0xFF245A8EL, 0xFFFF6A00L)
+
     SectionCard(s.sectionAppearance) {
         Text(s.themesLabel, color = colors.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             items(WolfThemeId.entries) { candidate ->
                 val selected = candidate == themeId
                 val borderTint = when {
-                    selected && candidate == WolfThemeId.BOZKURT -> visuals.goldAccent
+                    selected && candidate == WolfThemeId.BOZKURT -> visuals.crimsonAccent
+                    selected && candidate == WolfThemeId.AY_YILDIZ -> Color.White
                     selected -> colors.primary
                     else -> colors.outline.copy(alpha = 0.35f)
                 }
+                val bg = if (candidate == WolfThemeId.CUSTOM) Color(customColors.bgHex) else candidate.previewBg
+                val acc = if (candidate == WolfThemeId.CUSTOM) Color(customColors.accentHex) else candidate.previewAccent
                 Surface(
-                    modifier = Modifier
-                        .width(142.dp)
-                        .clickable { onSelectTheme(candidate) },
+                    modifier = Modifier.width(142.dp).clickable { onSelectTheme(candidate) },
                     shape = RoundedCornerShape(16.dp),
-                    color = candidate.previewBg,
+                    color = bg,
                     border = BorderStroke(if (selected) 2.dp else 1.dp, borderTint)
                 ) {
                     Column(modifier = Modifier.padding(11.dp)) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(Modifier.size(16.dp).clip(CircleShape).background(candidate.previewAccent))
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(16.dp).clip(CircleShape).background(acc))
                             if (candidate == WolfThemeId.BOZKURT) {
-                                Box(Modifier.size(12.dp).clip(CircleShape).background(visuals.goldAccent))
+                                Box(Modifier.size(12.dp).clip(CircleShape).background(visuals.crimsonAccent))
+                                Box(Modifier.size(10.dp).clip(CircleShape).background(visuals.goldAccent))
+                            } else if (candidate == WolfThemeId.AY_YILDIZ) {
+                                Box(Modifier.size(12.dp).clip(CircleShape).background(Color.White))
                             } else {
                                 Box(Modifier.size(12.dp).clip(CircleShape).background(candidate.previewSurface))
                             }
                             if (selected) {
                                 Spacer(Modifier.weight(1f))
-                                Icon(Icons.Rounded.CheckCircle, null, tint = candidate.previewAccent, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Rounded.CheckCircle, null, tint = acc, modifier = Modifier.size(16.dp))
                             }
                         }
                         Spacer(Modifier.height(10.dp))
-                        Text(
-                            text = candidate.title(s),
-                            color = if (candidate == WolfThemeId.DAYLIGHT) Color(0xFF1B1D20) else Color.White,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
-                        Text(
-                            text = candidate.subtitle(s),
-                            color = if (candidate == WolfThemeId.DAYLIGHT) Color(0xFF5D6168) else Color(0xFFA8B3C2),
-                            fontSize = 10.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Text(candidate.title(s), color = if (candidate == WolfThemeId.DAYLIGHT) Color(0xFF1B1D20) else Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        Text(candidate.subtitle(s), color = if (candidate == WolfThemeId.DAYLIGHT) Color(0xFF5D6168) else Color(0xFFA8B3C2), fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
         }
+
+        if (themeId == WolfThemeId.CUSTOM) {
+            HorizontalDivider(color = colors.outline.copy(alpha = 0.22f))
+            Text(if (s.isTurkish) "Tema Oluşturucu (Canlı)" else "Theme Builder (Live)", color = colors.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(if (s.isTurkish) "Arka Plan" else "Background", color = colors.onSurfaceVariant, fontSize = 11.sp)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(bgPalette) { hex ->
+                    ColorDot(Color(hex), customColors.bgHex == hex) {
+                        val nextSurface = if (hex == 0xFFF6F4EFL) 0xFFFFFFFFL else 0xFF161E26L
+                        val nextText = if (hex == 0xFFF6F4EFL) 0xFF1A1D21L else 0xFFF1F5F9L
+                        onUpdateCustomTheme(customColors.copy(bgHex = hex, surfaceHex = nextSurface, textHex = nextText))
+                    }
+                }
+            }
+            Text(if (s.isTurkish) "Vurgu Rengi" else "Accent Color", color = colors.onSurfaceVariant, fontSize = 11.sp)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(accentPalette) { hex ->
+                    ColorDot(Color(hex), customColors.accentHex == hex) {
+                        onUpdateCustomTheme(customColors.copy(accentHex = hex))
+                    }
+                }
+            }
+        }
+
         HorizontalDivider(color = colors.outline.copy(alpha = 0.22f))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Rounded.TextFields, null, tint = colors.primary, modifier = Modifier.size(18.dp))
@@ -565,101 +591,120 @@ private fun AppearanceSection(
             Text(s.fontSizeLabel, color = colors.onSurface, fontSize = 13.sp, modifier = Modifier.weight(1f))
             Text("%$fontSizePercent", color = colors.primary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         }
-        Slider(
-            value = fontSizePercent.toFloat(),
-            onValueChange = { onChangeFontSize((it / 5f).roundToInt() * 5) },
-            valueRange = 75f..150f,
-            steps = 14
-        )
+        Slider(value = fontSizePercent.toFloat(), onValueChange = { onChangeFontSize((it / 5f).roundToInt() * 5) }, valueRange = 75f..150f, steps = 14)
     }
 }
 
 @Composable
-private fun SearchAndHomeSection(
+private fun ColorDot(color: Color, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .size(34.dp)
+            .clip(CircleShape)
+            .background(color)
+            .border(width = if (selected) 2.5.dp else 1.dp, color = if (selected) Color.White else Color.Gray.copy(alpha = 0.45f), shape = CircleShape)
+            .clickable(onClick = onClick)
+    )
+}
+
+@Composable
+private fun BookmarksSection(
     s: WolfStrings,
-    searchEngine: SearchEngine,
-    shortcuts: List<QuickShortcut>,
-    onSelectSearchEngine: (SearchEngine) -> Unit,
-    onUpdateShortcuts: (List<QuickShortcut>) -> Unit
+    currentUrl: String,
+    bookmarks: List<BookmarkEntry>,
+    onAddCurrent: () -> Unit,
+    onOpenBookmark: (String) -> Unit,
+    onDeleteBookmark: (BookmarkEntry) -> Unit,
+    onImportClick: () -> Unit,
+    onExportHtmlClick: () -> Unit,
+    onExportJsonClick: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    var nameInput by remember { mutableStateOf("") }
-    var urlInput by remember { mutableStateOf("") }
-
-    SectionCard(s.sectionSearchAndHome) {
-        Text(s.searchEngineLabel, color = colors.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(SearchEngine.entries) { engine ->
-                FilterChip(
-                    selected = engine == searchEngine,
-                    onClick = { onSelectSearchEngine(engine) },
-                    label = { Text(engine.label, fontSize = 12.sp) }
-                )
+    SectionCard(s.sectionBookmarks) {
+        Text(
+            if (s.isTurkish) "Firefox (HTML / JSON) ve Chrome / Brave / Edge (HTML / Bookmarks JSON) yedeklerini içe veya dışa aktarabilirsin."
+            else "Import or export Firefox (HTML/JSON) and Chrome / Brave / Edge (HTML/JSON) bookmark backups.",
+            color = colors.onSurfaceVariant,
+            fontSize = 12.sp
+        )
+        if (currentUrl != "wolf://home") {
+            Button(onClick = onAddCurrent, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Rounded.BookmarkAdd, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(if (s.isTurkish) "Açık siteyi yer imlerine ekle" else "Bookmark current site")
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(onClick = onImportClick, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Rounded.FileUpload, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (s.isTurkish) "İçe Aktar" else "Import", fontSize = 12.sp)
+            }
+            OutlinedButton(onClick = onExportHtmlClick, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Rounded.FileDownload, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("HTML", fontSize = 12.sp)
+            }
+            OutlinedButton(onClick = onExportJsonClick, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Rounded.FileDownload, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("JSON", fontSize = 12.sp)
             }
         }
         HorizontalDivider(color = colors.outline.copy(alpha = 0.22f))
-        Text(s.shortcutsLabel, color = colors.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                value = nameInput,
-                onValueChange = { nameInput = it },
-                placeholder = { Text(s.shortcutNameHint, fontSize = 12.sp) },
-                singleLine = true,
-                modifier = Modifier.weight(0.4f)
-            )
-            OutlinedTextField(
-                value = urlInput,
-                onValueChange = { urlInput = it },
-                placeholder = { Text(s.shortcutUrlHint, fontSize = 12.sp) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.None,
-                    autoCorrectEnabled = false,
-                    keyboardType = KeyboardType.Uri
-                ),
-                modifier = Modifier.weight(0.6f)
-            )
-        }
-        Button(
-            onClick = {
-                val lbl = nameInput.trim()
-                var url = urlInput.trim()
-                if (lbl.isNotEmpty() && url.isNotEmpty()) {
-                    if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) {
-                        url = "https://$url"
-                    }
-                    onUpdateShortcuts(shortcuts + QuickShortcut(lbl, url))
-                    nameInput = ""
-                    urlInput = ""
-                }
-            },
-            enabled = nameInput.isNotBlank() && urlInput.isNotBlank(),
-            modifier = Modifier.fillMaxWidth()
-        ) { Text(s.add) }
-
-        shortcuts.forEach { item ->
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = colors.surfaceVariant.copy(alpha = 0.5f)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+        if (bookmarks.isEmpty()) {
+            Text(if (s.isTurkish) "Henüz yer imi yok." else "No bookmarks yet.", color = colors.onSurfaceVariant, fontSize = 12.sp)
+        } else {
+            bookmarks.take(40).forEach { b ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth().clickable { onOpenBookmark(b.url) }
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(item.label, color = colors.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                        Text(item.url, color = colors.onSurfaceVariant, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    IconButton(
-                        onClick = { onUpdateShortcuts(shortcuts - item) },
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(Icons.Rounded.Close, s.remove, tint = colors.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                    Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(b.title, color = colors.onSurface, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(b.url, color = colors.onSurfaceVariant, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        IconButton(onClick = { onDeleteBookmark(b) }, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Rounded.Close, s.remove, tint = colors.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun PrivacySection(
+    s: WolfStrings,
+    securePrivateMode: Boolean,
+    trackingProtection: Boolean,
+    strictTrackingMode: Boolean,
+    httpsOnlyMode: Boolean,
+    doNotTrack: Boolean,
+    clearOnExit: Boolean,
+    onToggleSecurePrivate: (Boolean) -> Unit,
+    onToggleTrackingProtection: (Boolean) -> Unit,
+    onToggleStrictTracking: (Boolean) -> Unit,
+    onToggleHttpsOnly: (Boolean) -> Unit,
+    onToggleDoNotTrack: (Boolean) -> Unit,
+    onToggleClearOnExit: (Boolean) -> Unit,
+    onClearBrowsingData: () -> Unit
+) {
+    SectionCard(s.sectionPrivacy) {
+        SettingsSwitchRow(Icons.Rounded.Shield, s.trackingTitle, s.trackingDesc, trackingProtection, onToggleTrackingProtection)
+        SettingsSwitchRow(Icons.Rounded.Shield, if (s.isTurkish) "Katı izleyici engelleme" else "Strict tracker blocking", if (s.isTurkish) "Brave/Firefox katı moduna benzer ek filtreleme" else "Extra strict filtering like Brave/Firefox", strictTrackingMode, onToggleStrictTracking)
+        SettingsSwitchRow(Icons.Rounded.Security, if (s.isTurkish) "HTTPS-Only Modu" else "HTTPS-Only Mode", if (s.isTurkish) "Mümkün olduğunda şifreli bağlantı kullanır" else "Prefer encrypted connections whenever possible", httpsOnlyMode, onToggleHttpsOnly)
+        SettingsSwitchRow(Icons.Rounded.Security, "Do Not Track (DNT)", if (s.isTurkish) "Sitelerden takip edilmeme isteği gönderir" else "Send Do Not Track header to websites", doNotTrack, onToggleDoNotTrack)
+        SettingsSwitchRow(Icons.Rounded.Security, s.securePrivateTitle, s.securePrivateDesc, securePrivateMode, onToggleSecurePrivate)
+        SettingsSwitchRow(Icons.Rounded.DeleteSweep, if (s.isTurkish) "Çıkışta verileri temizle" else "Clear data on exit", if (s.isTurkish) "Uygulama kapanınca çerez ve önbelleği siler" else "Deletes cookies and cache on close", clearOnExit, onToggleClearOnExit)
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
+        OutlinedButton(onClick = onClearBrowsingData, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Rounded.DeleteSweep, null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(s.clearDataTitle)
         }
     }
 }
@@ -670,55 +715,50 @@ private fun TabsAndPerfSection(
     currentUrl: String,
     defaultDesktopMode: Boolean,
     javascriptEnabled: Boolean,
+    blockAutoplay: Boolean,
+    tabSleepMinutes: Int,
     keepAliveDomains: Set<String>,
     onToggleDefaultDesktop: (Boolean) -> Unit,
     onToggleJavascript: (Boolean) -> Unit,
+    onToggleBlockAutoplay: (Boolean) -> Unit,
+    onSelectTabSleep: (Int) -> Unit,
     onUpdateKeepAliveDomains: (Set<String>) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     var domainInput by remember { mutableStateOf("") }
-    val currentDomain = remember(currentUrl) {
-        if (currentUrl == "wolf://home") "" else normalizeDomain(currentUrl)
-    }
+    val currentDomain = remember(currentUrl) { if (currentUrl == "wolf://home") "" else normalizeDomain(currentUrl) }
 
     SectionCard(s.sectionTabsAndPerf) {
         SettingsSwitchRow(Icons.Rounded.Computer, s.defaultDesktopTitle, s.defaultDesktopDesc, defaultDesktopMode, onToggleDefaultDesktop)
         SettingsSwitchRow(Icons.Rounded.Code, s.javascriptTitle, s.javascriptDesc, javascriptEnabled, onToggleJavascript)
+        SettingsSwitchRow(Icons.Rounded.PlayDisabled, if (s.isTurkish) "Otomatik oynatmayı engelle" else "Block autoplay", if (s.isTurkish) "Video/sesin kendiliğinden başlamasını sınırlar" else "Prevents automatic media playback", blockAutoplay, onToggleBlockAutoplay)
+        HorizontalDivider(color = colors.outline.copy(alpha = 0.22f))
+        Text(if (s.isTurkish) "Sekme Uyku Süresi" else "Tab Sleep Timeout", color = colors.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val opts = listOf(0 to (if (s.isTurkish) "Kapalı" else "Off"), 15 to "15 dk", 60 to "1 sa", 360 to "6 sa")
+            items(opts) { (mins, label) ->
+                FilterChip(selected = tabSleepMinutes == mins, onClick = { onSelectTabSleep(mins) }, label = { Text(label, fontSize = 12.sp) })
+            }
+        }
         HorizontalDivider(color = colors.outline.copy(alpha = 0.22f))
         Text(s.keepAliveTitle, color = colors.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
         Text(s.keepAliveDesc, color = colors.onSurfaceVariant, fontSize = 12.sp)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = domainInput,
                 onValueChange = { domainInput = it },
                 placeholder = { Text(s.keepAliveHint, fontSize = 12.sp) },
                 singleLine = true,
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.None,
-                    autoCorrectEnabled = false,
-                    keyboardType = KeyboardType.Uri
-                ),
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
                 modifier = Modifier.weight(1f)
             )
-            Button(
-                onClick = {
-                    val cleaned = normalizeDomain(domainInput)
-                    if (cleaned.isNotBlank()) {
-                        onUpdateKeepAliveDomains(keepAliveDomains + cleaned)
-                        domainInput = ""
-                    }
-                }
-            ) { Text(s.add, fontSize = 12.sp) }
+            Button(onClick = {
+                val cleaned = normalizeDomain(domainInput)
+                if (cleaned.isNotBlank()) { onUpdateKeepAliveDomains(keepAliveDomains + cleaned); domainInput = "" }
+            }) { Text(s.add, fontSize = 12.sp) }
         }
         if (currentDomain.isNotBlank() && currentDomain !in keepAliveDomains) {
-            TextButton(
-                onClick = { onUpdateKeepAliveDomains(keepAliveDomains + currentDomain) },
-                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
-            ) {
+            TextButton(onClick = { onUpdateKeepAliveDomains(keepAliveDomains + currentDomain) }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)) {
                 Icon(Icons.Rounded.Bolt, null, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("${s.addCurrentSite}: $currentDomain", fontSize = 12.sp)
@@ -726,12 +766,7 @@ private fun TabsAndPerfSection(
         }
         keepAliveDomains.sorted().forEach { domain ->
             Surface(shape = RoundedCornerShape(12.dp), color = colors.surfaceVariant.copy(alpha = 0.55f)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.Bolt, null, tint = colors.primary, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(domain, color = colors.onSurface, fontSize = 13.sp, modifier = Modifier.weight(1f))
@@ -745,34 +780,68 @@ private fun TabsAndPerfSection(
 }
 
 @Composable
-private fun PrivacySection(
-    s: WolfStrings,
-    securePrivateMode: Boolean,
-    trackingProtection: Boolean,
-    onToggleSecurePrivate: (Boolean) -> Unit,
-    onToggleTrackingProtection: (Boolean) -> Unit,
-    onClearBrowsingData: () -> Unit
-) {
-    SectionCard(s.sectionPrivacy) {
-        SettingsSwitchRow(Icons.Rounded.Security, s.securePrivateTitle, s.securePrivateDesc, securePrivateMode, onToggleSecurePrivate)
-        SettingsSwitchRow(Icons.Rounded.Shield, s.trackingTitle, s.trackingDesc, trackingProtection, onToggleTrackingProtection)
+private fun GeneralSection(s: WolfStrings, language: AppLanguage, onSelectLanguage: (AppLanguage) -> Unit, onRequestReset: () -> Unit) {
+    SectionCard(s.sectionGeneral) {
+        Text(s.languageLabel, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(listOf(AppLanguage.SYSTEM to s.langSystem, AppLanguage.TR to s.langTr, AppLanguage.EN to s.langEn)) { (code, label) ->
+                FilterChip(selected = language == code, onClick = { onSelectLanguage(code) }, label = { Text(label, fontSize = 12.sp) })
+            }
+        }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
-        OutlinedButton(onClick = onClearBrowsingData, modifier = Modifier.fillMaxWidth()) {
-            Icon(Icons.Rounded.DeleteSweep, null, modifier = Modifier.size(18.dp))
+        OutlinedButton(onClick = onRequestReset, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Rounded.RestartAlt, null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(8.dp))
-            Text(s.clearDataTitle)
+            Text(s.resetSettings)
         }
     }
 }
 
 @Composable
-private fun DownloadsAndAppsSection(
-    s: WolfStrings,
-    downloadMode: DownloadMode,
-    showAppLinkIcon: Boolean,
-    onSelectDownloadMode: (DownloadMode) -> Unit,
-    onToggleShowAppLink: (Boolean) -> Unit
-) {
+private fun SearchAndHomeSection(s: WolfStrings, searchEngine: SearchEngine, shortcuts: List<QuickShortcut>, onSelectSearchEngine: (SearchEngine) -> Unit, onUpdateShortcuts: (List<QuickShortcut>) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    var nameInput by remember { mutableStateOf("") }
+    var urlInput by remember { mutableStateOf("") }
+    SectionCard(s.sectionSearchAndHome) {
+        Text(s.searchEngineLabel, color = colors.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(SearchEngine.entries) { engine ->
+                FilterChip(selected = engine == searchEngine, onClick = { onSelectSearchEngine(engine) }, label = { Text(engine.label, fontSize = 12.sp) })
+            }
+        }
+        HorizontalDivider(color = colors.outline.copy(alpha = 0.22f))
+        Text(s.shortcutsLabel, color = colors.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(value = nameInput, onValueChange = { nameInput = it }, placeholder = { Text(s.shortcutNameHint, fontSize = 12.sp) }, singleLine = true, modifier = Modifier.weight(0.4f))
+            OutlinedTextField(value = urlInput, onValueChange = { urlInput = it }, placeholder = { Text(s.shortcutUrlHint, fontSize = 12.sp) }, singleLine = true, keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Uri), modifier = Modifier.weight(0.6f))
+        }
+        Button(onClick = {
+            val lbl = nameInput.trim()
+            var url = urlInput.trim()
+            if (lbl.isNotEmpty() && url.isNotEmpty()) {
+                if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) url = "https://$url"
+                onUpdateShortcuts(shortcuts + QuickShortcut(lbl, url))
+                nameInput = ""; urlInput = ""
+            }
+        }, enabled = nameInput.isNotBlank() && urlInput.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text(s.add) }
+        shortcuts.forEach { item ->
+            Surface(shape = RoundedCornerShape(12.dp), color = colors.surfaceVariant.copy(alpha = 0.5f)) {
+                Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(item.label, color = colors.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Text(item.url, color = colors.onSurfaceVariant, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    IconButton(onClick = { onUpdateShortcuts(shortcuts - item) }, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Rounded.Close, s.remove, tint = colors.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DownloadsAndAppsSection(s: WolfStrings, downloadMode: DownloadMode, showAppLinkIcon: Boolean, onSelectDownloadMode: (DownloadMode) -> Unit, onToggleShowAppLink: (Boolean) -> Unit) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
     val probes = remember {
@@ -788,16 +857,11 @@ private fun DownloadsAndAppsSection(
             "ADM" to listOf("com.dv.adm.pay", "com.dv.adm")
         )
     }
-
     SectionCard(s.sectionDownloadsAndApps) {
         Text(s.downloadManagerTitle, color = colors.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(DownloadMode.entries) { mode ->
-                FilterChip(
-                    selected = mode == downloadMode,
-                    onClick = { onSelectDownloadMode(mode) },
-                    label = { Text(mode.label(s), fontSize = 12.sp) }
-                )
+                FilterChip(selected = mode == downloadMode, onClick = { onSelectDownloadMode(mode) }, label = { Text(mode.label(s), fontSize = 12.sp) })
             }
         }
         SettingsSwitchRow(Icons.Rounded.Link, s.showAppLinkTitle, s.showAppLinkDesc, showAppLinkIcon, onToggleShowAppLink)
@@ -805,31 +869,16 @@ private fun DownloadsAndAppsSection(
         Text(s.detectedAppsLabel, color = colors.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
         probes.forEach { (label, pkgs) ->
             val found = pkgs.any { AppLinkResolver.isPackageInstalled(context, it) }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Row(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(label, color = colors.onSurface, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                Text(
-                    text = if (found) s.installedText else s.notInstalledText,
-                    color = if (found) colors.primary else colors.onSurfaceVariant,
-                    fontSize = 12.sp,
-                    fontWeight = if (found) FontWeight.SemiBold else FontWeight.Normal
-                )
+                Text(if (found) s.installedText else s.notInstalledText, color = if (found) colors.primary else colors.onSurfaceVariant, fontSize = 12.sp, fontWeight = if (found) FontWeight.SemiBold else FontWeight.Normal)
             }
         }
     }
 }
 
 @Composable
-private fun ExtensionsSection(
-    s: WolfStrings,
-    installedCount: Int,
-    onOpenExtensions: () -> Unit,
-    onOpenFirefoxStore: () -> Unit
-) {
+private fun ExtensionsSection(s: WolfStrings, installedCount: Int, onOpenExtensions: () -> Unit, onOpenFirefoxStore: () -> Unit) {
     SectionCard(s.sectionExtensions) {
         Text("${s.extensions}: $installedCount", color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp)
         Button(onClick = onOpenFirefoxStore, modifier = Modifier.fillMaxWidth()) {
@@ -846,13 +895,7 @@ private fun ExtensionsSection(
 }
 
 @Composable
-private fun AboutSection(
-    s: WolfStrings,
-    updateState: UpdateState,
-    onCheckUpdates: () -> Unit,
-    onDownloadUpdate: (ReleaseInfo) -> Unit,
-    onInstallUpdate: (UpdateState.ReadyToInstall) -> Unit
-) {
+private fun AboutSection(s: WolfStrings, updateState: UpdateState, onCheckUpdates: () -> Unit, onDownloadUpdate: (ReleaseInfo) -> Unit, onInstallUpdate: (UpdateState.ReadyToInstall) -> Unit) {
     val colors = MaterialTheme.colorScheme
     SectionCard(s.sectionAbout) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -864,64 +907,21 @@ private fun AboutSection(
             }
         }
         when (updateState) {
-            UpdateState.Idle -> OutlinedButton(onClick = onCheckUpdates, modifier = Modifier.fillMaxWidth()) {
-                Text(s.checkUpdates)
-            }
-            UpdateState.Checking -> {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                Text(s.checkingUpdates, color = colors.onSurfaceVariant, fontSize = 12.sp)
-            }
-            is UpdateState.UpToDate -> {
-                Text(s.upToDate, color = colors.primary, fontSize = 12.sp)
-                OutlinedButton(onClick = onCheckUpdates, modifier = Modifier.fillMaxWidth()) {
-                    Text(s.recheckUpdates)
-                }
-            }
-            is UpdateState.Available -> {
-                Text("${s.newVersionReady}: ${updateState.info.tagName}", color = colors.onSurface, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                Text(updateState.info.notes, color = colors.onSurfaceVariant, fontSize = 11.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
-                Button(onClick = { onDownloadUpdate(updateState.info) }, modifier = Modifier.fillMaxWidth()) {
-                    Text(s.downloadAndUpdate)
-                }
-            }
-            is UpdateState.Downloading -> {
-                if (updateState.progress >= 0) {
-                    LinearProgressIndicator(progress = { updateState.progress / 100f }, modifier = Modifier.fillMaxWidth())
-                    Text("${s.downloadingPercent}: %${updateState.progress}", color = colors.onSurfaceVariant, fontSize = 12.sp)
-                } else {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    Text(s.downloadingGeneric, color = colors.onSurfaceVariant, fontSize = 12.sp)
-                }
-            }
-            is UpdateState.ReadyToInstall -> Button(onClick = { onInstallUpdate(updateState) }, modifier = Modifier.fillMaxWidth()) {
-                Text(s.startInstall)
-            }
-            is UpdateState.Error -> {
-                Text(updateState.message, color = colors.error, fontSize = 12.sp)
-                OutlinedButton(onClick = onCheckUpdates, modifier = Modifier.fillMaxWidth()) {
-                    Text(s.retry)
-                }
-            }
+            UpdateState.Idle -> OutlinedButton(onClick = onCheckUpdates, modifier = Modifier.fillMaxWidth()) { Text(s.checkUpdates) }
+            UpdateState.Checking -> { LinearProgressIndicator(modifier = Modifier.fillMaxWidth()); Text(s.checkingUpdates, color = colors.onSurfaceVariant, fontSize = 12.sp) }
+            is UpdateState.UpToDate -> { Text(s.upToDate, color = colors.primary, fontSize = 12.sp); OutlinedButton(onClick = onCheckUpdates, modifier = Modifier.fillMaxWidth()) { Text(s.recheckUpdates) } }
+            is UpdateState.Available -> { Text("${s.newVersionReady}: ${updateState.info.tagName}", color = colors.onSurface, fontSize = 12.sp, fontWeight = FontWeight.Medium); Text(updateState.info.notes, color = colors.onSurfaceVariant, fontSize = 11.sp, maxLines = 4, overflow = TextOverflow.Ellipsis); Button(onClick = { onDownloadUpdate(updateState.info) }, modifier = Modifier.fillMaxWidth()) { Text(s.downloadAndUpdate) } }
+            is UpdateState.Downloading -> { if (updateState.progress >= 0) { LinearProgressIndicator(progress = { updateState.progress / 100f }, modifier = Modifier.fillMaxWidth()); Text("${s.downloadingPercent}: %${updateState.progress}", color = colors.onSurfaceVariant, fontSize = 12.sp) } else { LinearProgressIndicator(modifier = Modifier.fillMaxWidth()); Text(s.downloadingGeneric, color = colors.onSurfaceVariant, fontSize = 12.sp) } }
+            is UpdateState.ReadyToInstall -> Button(onClick = { onInstallUpdate(updateState) }, modifier = Modifier.fillMaxWidth()) { Text(s.startInstall) }
+            is UpdateState.Error -> { Text(updateState.message, color = colors.error, fontSize = 12.sp); OutlinedButton(onClick = onCheckUpdates, modifier = Modifier.fillMaxWidth()) { Text(s.retry) } }
         }
     }
 }
 
 @Composable
-private fun SettingsSwitchRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
+private fun SettingsSwitchRow(icon: ImageVector, title: String, subtitle: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
+    Row(modifier = Modifier.fillMaxWidth().clickable { onCheckedChange(!checked) }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, null, tint = colors.primary, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {

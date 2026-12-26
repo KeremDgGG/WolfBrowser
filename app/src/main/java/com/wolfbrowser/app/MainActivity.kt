@@ -21,7 +21,10 @@ import androidx.compose.runtime.setValue
 import com.wolfbrowser.app.browser.BrowserTab
 import com.wolfbrowser.app.browser.DownloadHelper
 import com.wolfbrowser.app.browser.ExtensionManager
+import com.wolfbrowser.app.data.BookmarkEntry
+import com.wolfbrowser.app.data.BookmarksStore
 import com.wolfbrowser.app.data.PreferencesStore
+import com.wolfbrowser.app.theme.CustomThemeColors
 import com.wolfbrowser.app.data.SavedTabState
 import com.wolfbrowser.app.data.WolfStrings
 import com.wolfbrowser.app.data.isUrlKeepAlive
@@ -63,6 +66,14 @@ class MainActivity : ComponentActivity() {
             }
 
             var themeId by remember { mutableStateOf(WolfThemeId.fromId(prefs.themeId)) }
+            var customThemeColors by remember { mutableStateOf(prefs.loadCustomTheme()) }
+            var bookmarks by remember { mutableStateOf(BookmarksStore.load(this@MainActivity)) }
+            var strictTrackingMode by remember { mutableStateOf(prefs.strictTrackingMode) }
+            var httpsOnlyMode by remember { mutableStateOf(prefs.httpsOnlyMode) }
+            var doNotTrack by remember { mutableStateOf(prefs.doNotTrack) }
+            var clearOnExit by remember { mutableStateOf(prefs.clearOnExit) }
+            var blockAutoplay by remember { mutableStateOf(prefs.blockAutoplay) }
+            var tabSleepMinutes by remember { mutableIntStateOf(prefs.tabSleepMinutes) }
             var fontSizePercent by remember { mutableIntStateOf(prefs.fontSizePercent) }
             var searchEngine by remember { mutableStateOf(prefs.searchEngine) }
             var shortcuts by remember { mutableStateOf(prefs.loadShortcuts()) }
@@ -278,7 +289,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            WolfTheme(themeId = themeId, isPrivateMode = isPrivateMode) {
+            WolfTheme(themeId = themeId, isPrivateMode = isPrivateMode, customColors = customThemeColors) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     WolfBrowserScreen(
                         s = s,
@@ -368,6 +379,51 @@ class MainActivity : ComponentActivity() {
                         onSelectLanguage = { chosen ->
                             language = chosen
                             prefs.language = chosen
+                        },
+                        customThemeColors = customThemeColors,
+                        onUpdateCustomTheme = { updated ->
+                            customThemeColors = updated
+                            prefs.saveCustomTheme(updated)
+                        },
+                        bookmarks = bookmarks,
+                        onUpdateBookmarks = { updated ->
+                            bookmarks = updated
+                            BookmarksStore.save(this@MainActivity, updated)
+                        },
+                        onOpenBookmarkUrl = { targetUrl ->
+                            showSettingsScreen = false
+                            activeTab.navigate(targetUrl, runtime, trackingProtection, if (isPrivateMode) s.privateTab else s.newTab)
+                        },
+                        strictTrackingMode = strictTrackingMode,
+                        onToggleStrictTracking = { v ->
+                            strictTrackingMode = v
+                            prefs.strictTrackingMode = v
+                        },
+                        httpsOnlyMode = httpsOnlyMode,
+                        onToggleHttpsOnly = { v ->
+                            httpsOnlyMode = v
+                            prefs.httpsOnlyMode = v
+                            WolfApp.applyRuntimePreferences(runtime, prefs)
+                        },
+                        doNotTrack = doNotTrack,
+                        onToggleDoNotTrack = { v ->
+                            doNotTrack = v
+                            prefs.doNotTrack = v
+                        },
+                        clearOnExit = clearOnExit,
+                        onToggleClearOnExit = { v ->
+                            clearOnExit = v
+                            prefs.clearOnExit = v
+                        },
+                        blockAutoplay = blockAutoplay,
+                        onToggleBlockAutoplay = { v ->
+                            blockAutoplay = v
+                            prefs.blockAutoplay = v
+                        },
+                        tabSleepMinutes = tabSleepMinutes,
+                        onSelectTabSleep = { v ->
+                            tabSleepMinutes = v
+                            prefs.tabSleepMinutes = v
                         },
                         onSelectTheme = { chosen ->
                             themeId = chosen
