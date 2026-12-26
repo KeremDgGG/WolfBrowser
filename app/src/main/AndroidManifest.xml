@@ -19,6 +19,21 @@
             <category android:name="android.intent.category.BROWSABLE" />
             <data android:scheme="http" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="http" />
+        </intent>
+        <package android:name="com.google.android.youtube" />
+        <package android:name="app.revanced.android.youtube" />
+        <package android:name="jp.pxv.android" />
+        <package android:name="com.reddit.frontpage" />
+        <package android:name="com.github.android" />
+        <package android:name="com.twitter.android" />
+        <package android:name="com.instagram.android" />
         <package android:name="idm.internet.download.manager" />
         <package android:name="idm.internet.download.manager.plus" />
         <package android:name="idm.internet.download.manager.adm.lite" />

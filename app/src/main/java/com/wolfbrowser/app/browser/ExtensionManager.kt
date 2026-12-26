@@ -4,11 +4,18 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import com.wolfbrowser.app.data.WolfStrings
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
@@ -21,6 +28,8 @@ import java.io.FileOutputStream
 import java.lang.reflect.ParameterizedType
 import java.lang.reflect.Proxy
 import java.lang.reflect.Type
+import java.net.HttpURLConnection
+import java.net.URL
 
 data class ExtensionActionState(
     val extensionId: String,
@@ -45,11 +54,13 @@ data class ExtensionPopupState(
 class ExtensionManager(
     private val context: Context,
     private val runtime: GeckoRuntime,
+    private val stringsProvider: () -> WolfStrings,
     private val isPrivateProvider: () -> Boolean,
     private val onOpenTabUrl: (String, Boolean) -> GeckoSession
 ) {
     private val controller: WebExtensionController = runtime.webExtensionController
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val extensions = mutableStateListOf<WebExtension>()
     val icons = mutableStateMapOf<String, ImageBitmap>()
@@ -80,11 +91,13 @@ class ExtensionManager(
                         val ext = args?.firstOrNull() as? WebExtension ?: return@newProxyInstance null
                         val perms = extractStringList(args, 1)
                         val origins = extractStringList(args, 2)
+                        val dataPerms = extractStringList(args, 3)
+                        val allPerms = (perms + dataPerms).distinct()
                         val result = GeckoResult<Any>()
                         mainHandler.post {
                             pendingInstallPrompt.value = InstallPromptRequest(
                                 extension = ext,
-                                permissions = perms,
+                                permissions = allPerms,
                                 origins = origins,
                                 onDecision = { allow, allowPrivate ->
                                     pendingInstallPrompt.value = null
@@ -92,7 +105,8 @@ class ExtensionManager(
                                     if (value != null) {
                                         result.complete(value)
                                     } else {
-                                        result.completeExceptionally(IllegalStateException("Izin yaniti olusturulamadi"))
+                                        Log.e("WolfExt", "Prompt dönüş tipi oluşturulamadı: ${method.genericReturnType}")
+                                        result.completeExceptionally(IllegalStateException(stringsProvider().extensionFailed))
                                     }
                                 }
                             )
@@ -103,12 +117,30 @@ class ExtensionManager(
                         val value = buildPromptReturnValue(method.genericReturnType, allow = true, allowPrivate = true)
                         if (value != null) GeckoResult.fromValue(value) else null
                     }
-                    else -> null
+                    "onOptionalPrompt" -> {
+                        val value = buildPromptReturnValue(method.genericReturnType, allow = true, allowPrivate = true)
+                        if (value != null) GeckoResult.fromValue(value) else null
+                    }
+                    else -> defaultPrimitiveValue(method.returnType)
                 }
             }
             proxyRef[0] = proxy
             controller.promptDelegate = proxy as WebExtensionController.PromptDelegate
+        }.onFailure { err ->
+            Log.e("WolfExt", "PromptDelegate bağlanamadı: ${err.message}", err)
         }
+    }
+
+    private fun defaultPrimitiveValue(type: Class<*>): Any? = when (type) {
+        Boolean::class.javaPrimitiveType -> false
+        Int::class.javaPrimitiveType -> 0
+        Long::class.javaPrimitiveType -> 0L
+        Float::class.javaPrimitiveType -> 0f
+        Double::class.javaPrimitiveType -> 0.0
+        Short::class.javaPrimitiveType -> 0.toShort()
+        Byte::class.javaPrimitiveType -> 0.toByte()
+        Char::class.javaPrimitiveType -> '\u0000'
+        else -> null
     }
 
     private fun extractStringList(args: Array<out Any?>?, index: Int): List<String> {
@@ -140,29 +172,43 @@ class ExtensionManager(
                 when (idx) {
                     0 -> allow
                     1 -> allowPrivate
-                    else -> false
+                    else -> allow
                 }
             }
             return runCatching { ctor.newInstance(*boolArgs) }.getOrNull()
         }
-        return if (allow) AllowOrDeny.ALLOW else AllowOrDeny.DENY
+
+        return runCatching {
+            val allowField = target.declaredFields.firstOrNull {
+                it.name.equals(if (allow) "ALLOW" else "DENY", ignoreCase = true)
+            }
+            allowField?.isAccessible = true
+            allowField?.get(null)
+        }.getOrNull() ?: if (allow) AllowOrDeny.ALLOW else AllowOrDeny.DENY
     }
 
     fun refresh() {
         isBusy.value = true
-        controller.list().accept(
-            { list ->
-                extensions.clear()
-                val safeList = list.orEmpty()
-                extensions.addAll(safeList)
-                safeList.forEach { attachExtension(it) }
+        mainHandler.post {
+            runCatching {
+                controller.list().accept(
+                    { list ->
+                        extensions.clear()
+                        val safeList = list.orEmpty()
+                        extensions.addAll(safeList)
+                        safeList.forEach { attachExtension(it) }
+                        isBusy.value = false
+                    },
+                    { err ->
+                        isBusy.value = false
+                        message.value = "${stringsProvider().extensionListError}: ${formatError(err)}"
+                    }
+                )
+            }.onFailure { err ->
                 isBusy.value = false
-            },
-            { err ->
-                isBusy.value = false
-                message.value = "Eklentiler listelenemedi: ${err?.localizedMessage ?: "Bilinmeyen hata"}"
+                message.value = "${stringsProvider().extensionListError}: ${formatError(err)}"
             }
-        )
+        }
     }
 
     private fun attachExtension(ext: WebExtension) {
@@ -267,98 +313,210 @@ class ExtensionManager(
         if (state != null) {
             state.action.click()
         } else {
-            message.value = "${ext.metaData.name ?: ext.id} icin acilir pencere yok"
+            message.value = "${ext.metaData.name ?: ext.id} ${stringsProvider().extensionNoPopup}"
         }
     }
 
     fun installFromUrl(rawInput: String) {
+        val s = stringsProvider()
         val normalized = normalizeExtensionInstallUrl(rawInput)
         if (normalized == null) {
-            message.value = "Gecerli bir Mozilla eklenti sayfasi veya .xpi baglantisi gir"
+            message.value = s.extensionInvalidUrl
             return
         }
+        if (normalized.startsWith("file://", true)) {
+            installFileUri(normalized, null)
+            return
+        }
+
         isBusy.value = true
-        message.value = "Eklenti indiriliyor ve kuruluyor..."
-        controller.install(normalized).accept(
-            { ext ->
-                isBusy.value = false
-                if (ext != null) {
-                    message.value = "Kuruldu: ${ext.metaData.name ?: ext.id}"
+        message.value = s.extensionDownloading
+
+        scope.launch {
+            val tempDir = File(context.cacheDir, "xpi_imports").apply { mkdirs() }
+            val dest = File(tempDir, "dl_${System.currentTimeMillis()}.xpi")
+            val downloaded = runCatching { downloadXpiWithRedirects(normalized, dest) }
+            withContext(Dispatchers.Main) {
+                downloaded.onSuccess {
+                    installFileUri(Uri.fromFile(dest).toString(), dest)
+                }.onFailure { err ->
+                    dest.delete()
+                    Log.e("WolfExt", "XPI indirilemedi ($normalized): ${err.message}", err)
+                    installRemoteDirectFallback(normalized, err)
                 }
-                refresh()
-            },
-            { err ->
-                isBusy.value = false
-                message.value = "Kurulum basarisiz: ${err?.localizedMessage ?: "Imza veya baglanti hatasi"}"
             }
-        )
+        }
     }
 
-    fun installFromLocalUri(uri: Uri) {
-        isBusy.value = true
-        message.value = "Yerel .xpi dosyasi hazirlaniyor..."
-        runCatching {
-            val cacheDir = File(context.cacheDir, "xpi_imports").apply { mkdirs() }
-            val dest = File(cacheDir, "import_${System.currentTimeMillis()}.xpi")
-            context.contentResolver.openInputStream(uri)?.use { input ->
+    private fun downloadXpiWithRedirects(startUrl: String, dest: File) {
+        var current = startUrl
+        var hops = 0
+        while (hops < 8) {
+            val conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 20000
+                readTimeout = 30000
+                requestMethod = "GET"
+                setRequestProperty(
+                    "User-Agent",
+                    "Mozilla/5.0 (Android 17; Mobile; rv:140.0) Gecko/140.0 Firefox/140.0"
+                )
+                setRequestProperty("Accept", "application/x-xpinstall,*/*")
+            }
+            val code = conn.responseCode
+            if (code in 300..399) {
+                val loc = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (loc.isNullOrBlank()) error("HTTP $code")
+                current = URL(URL(current), loc).toString()
+                hops++
+                continue
+            }
+            if (code !in 200..299) {
+                conn.disconnect()
+                error("HTTP $code")
+            }
+            conn.inputStream.use { input ->
                 FileOutputStream(dest).use { out -> input.copyTo(out) }
-            } ?: error("Dosya okunamadi")
-            controller.install(Uri.fromFile(dest).toString()).accept(
+            }
+            conn.disconnect()
+            if (dest.length() < 4) {
+                dest.delete()
+                error("Dosya boş döndü / Empty file")
+            }
+            val header = dest.inputStream().use { inp ->
+                val buf = ByteArray(2)
+                inp.read(buf)
+                buf
+            }
+            if (header[0] != 0x50.toByte() || header[1] != 0x4B.toByte()) {
+                dest.delete()
+                error("Geçersiz .xpi paketi / Invalid .xpi archive")
+            }
+            return
+        }
+        error("Çok fazla yönlendirme / Too many redirects")
+    }
+
+    private fun installRemoteDirectFallback(url: String, priorError: Throwable) {
+        runCatching {
+            controller.install(url).accept(
                 { ext ->
-                    dest.delete()
                     isBusy.value = false
                     if (ext != null) {
-                        message.value = "Kuruldu: ${ext.metaData.name ?: ext.id}"
+                        message.value = "${stringsProvider().extensionInstalled}: ${ext.metaData.name ?: ext.id}"
                     }
                     refresh()
                 },
                 { err ->
-                    dest.delete()
                     isBusy.value = false
-                    message.value = "Kurulum basarisiz: ${err?.localizedMessage ?: "Imzasiz veya gecersiz .xpi"}"
+                    message.value = "${stringsProvider().extensionFailed}: ${formatError(err)} (${formatError(priorError)})"
                 }
             )
         }.onFailure { err ->
             isBusy.value = false
-            message.value = err.localizedMessage ?: "Dosya acilamadi"
+            message.value = "${stringsProvider().extensionFailed}: ${formatError(err)}"
+        }
+    }
+
+    private fun installFileUri(fileUri: String, tempFile: File?) {
+        mainHandler.post {
+            runCatching {
+                controller.install(fileUri).accept(
+                    { ext ->
+                        tempFile?.delete()
+                        isBusy.value = false
+                        if (ext != null) {
+                            message.value = "${stringsProvider().extensionInstalled}: ${ext.metaData.name ?: ext.id}"
+                        }
+                        refresh()
+                    },
+                    { err ->
+                        tempFile?.delete()
+                        isBusy.value = false
+                        message.value = "${stringsProvider().extensionFailed}: ${formatError(err)}"
+                    }
+                )
+            }.onFailure { err ->
+                tempFile?.delete()
+                isBusy.value = false
+                message.value = "${stringsProvider().extensionFailed}: ${formatError(err)}"
+            }
+        }
+    }
+
+    fun installFromLocalUri(uri: Uri) {
+        val s = stringsProvider()
+        isBusy.value = true
+        message.value = s.extensionDownloading
+        scope.launch {
+            val cacheDir = File(context.cacheDir, "xpi_imports").apply { mkdirs() }
+            val dest = File(cacheDir, "import_${System.currentTimeMillis()}.xpi")
+            val copied = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(dest).use { out -> input.copyTo(out) }
+                } ?: error("Dosya okunamadı / Cannot read file")
+            }
+            withContext(Dispatchers.Main) {
+                copied.onSuccess {
+                    installFileUri(Uri.fromFile(dest).toString(), dest)
+                }.onFailure { err ->
+                    dest.delete()
+                    isBusy.value = false
+                    message.value = "${stringsProvider().extensionFailed}: ${formatError(err)}"
+                }
+            }
         }
     }
 
     fun toggleEnabled(ext: WebExtension, enable: Boolean) {
         isBusy.value = true
-        val op = if (enable) {
-            controller.enable(ext, WebExtensionController.EnableSource.USER)
-        } else {
-            controller.disable(ext, WebExtensionController.EnableSource.USER)
-        }
-        op.accept(
-            {
-                isBusy.value = false
-                refresh()
-            },
-            { err ->
-                isBusy.value = false
-                message.value = "Durum degistirilemedi: ${err?.localizedMessage ?: "Hata"}"
+        mainHandler.post {
+            val op = if (enable) {
+                controller.enable(ext, WebExtensionController.EnableSource.USER)
+            } else {
+                controller.disable(ext, WebExtensionController.EnableSource.USER)
             }
-        )
+            op.accept(
+                {
+                    isBusy.value = false
+                    refresh()
+                },
+                { err ->
+                    isBusy.value = false
+                    message.value = "${stringsProvider().extensionToggleError}: ${formatError(err)}"
+                }
+            )
+        }
     }
 
     fun uninstall(ext: WebExtension) {
         val name = ext.metaData.name ?: ext.id
         isBusy.value = true
-        controller.uninstall(ext).accept(
-            {
-                isBusy.value = false
-                actionStates.remove(ext.id)
-                icons.remove(ext.id)
-                message.value = "Kaldirildi: $name"
-                refresh()
-            },
-            { err ->
-                isBusy.value = false
-                message.value = "Kaldirilamadi: ${err?.localizedMessage ?: "Hata"}"
-            }
-        )
+        mainHandler.post {
+            controller.uninstall(ext).accept(
+                {
+                    isBusy.value = false
+                    actionStates.remove(ext.id)
+                    icons.remove(ext.id)
+                    message.value = "${stringsProvider().extensionRemoved}: $name"
+                    refresh()
+                },
+                { err ->
+                    isBusy.value = false
+                    message.value = "${stringsProvider().extensionRemoveError}: ${formatError(err)}"
+                }
+            )
+        }
+    }
+
+    private fun formatError(err: Throwable?): String {
+        if (err == null) return "?"
+        val code = runCatching {
+            err.javaClass.getField("code").get(err)?.toString()
+        }.getOrNull()
+        val msg = err.localizedMessage?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
+        return if (!code.isNullOrBlank()) "$msg (kod: $code)" else msg
     }
 }
 
@@ -374,4 +532,13 @@ fun normalizeExtensionInstallUrl(raw: String): String? {
         return text
     }
     return null
+}
+
+fun isXpiDownloadUrl(url: String): Boolean {
+    val lower = url.lowercase()
+    if (lower.startsWith("moz-extension:") || lower.startsWith("about:")) return false
+    val path = runCatching { Uri.parse(url).path.orEmpty().lowercase() }.getOrDefault(lower)
+    return path.endsWith(".xpi") ||
+        (lower.contains("addons.mozilla.org") && lower.contains("/downloads/file/")) ||
+        (lower.contains("addons.mozilla.org") && lower.contains("/downloads/latest/"))
 }

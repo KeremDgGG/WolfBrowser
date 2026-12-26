@@ -13,43 +13,41 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import com.wolfbrowser.app.data.WolfStrings
 
 enum class WolfThemeId(
     val id: String,
-    val title: String,
-    val subtitle: String,
     val previewBg: Color,
     val previewSurface: Color,
     val previewAccent: Color
 ) {
-    BOZKURT(
-        "bozkurt", "Bozkurt", "Bozkir grisi ve gok turkuaz",
-        Color(0xFF0A1016), Color(0xFF13202B), Color(0xFF2FC3E3)
-    ),
-    OLED_NIGHT(
-        "oled_night", "OLED Gece", "Tam siyah ve buz mavisi",
-        Color(0xFF000000), Color(0xFF0E1319), Color(0xFF5CC8FF)
-    ),
-    ONE_UI_DYNAMIC(
-        "one_ui_dynamic", "One UI Dinamik", "Duvar kagidina uyumlu",
-        Color(0xFF121417), Color(0xFF21262D), Color(0xFF8AB4F8)
-    ),
-    FROSTED_GLASS(
-        "frosted_glass", "Buzlu Cam", "Yari saydam modern yuzey",
-        Color(0xFF0C1219), Color(0xFF1A2633), Color(0xFF7AD7F0)
-    ),
-    DAYLIGHT(
-        "daylight", "Gunduz Sadelik", "Sicak kirik beyaz tema",
-        Color(0xFFF6F4EF), Color(0xFFFFFFFF), Color(0xFF245A8E)
-    ),
-    MIDNIGHT_PURPLE(
-        "midnight_purple", "Gece Moru", "Koyu zemin ve mor vurgu",
-        Color(0xFF0D0A14), Color(0xFF1B1427), Color(0xFFB388FF)
-    ),
-    CYBER_NEON(
-        "cyber_neon", "Siber Neon", "Petrol ve camgobegi",
-        Color(0xFF050A0E), Color(0xFF0D1A22), Color(0xFF00E5D4)
-    );
+    BOZKURT("bozkurt", Color(0xFF071019), Color(0xFF102233), Color(0xFF1DC4E8)),
+    OLED_NIGHT("oled_night", Color(0xFF000000), Color(0xFF0E1319), Color(0xFF5CC8FF)),
+    ONE_UI_DYNAMIC("one_ui_dynamic", Color(0xFF121417), Color(0xFF21262D), Color(0xFF8AB4F8)),
+    FROSTED_GLASS("frosted_glass", Color(0xFF0C1219), Color(0xFF1A2633), Color(0xFF7AD7F0)),
+    DAYLIGHT("daylight", Color(0xFFF6F4EF), Color(0xFFFFFFFF), Color(0xFF245A8E)),
+    MIDNIGHT_PURPLE("midnight_purple", Color(0xFF0D0A14), Color(0xFF1B1427), Color(0xFFB388FF)),
+    CYBER_NEON("cyber_neon", Color(0xFF050A0E), Color(0xFF0D1A22), Color(0xFF00E5D4));
+
+    fun title(s: WolfStrings): String = when (this) {
+        BOZKURT -> s.themeBozkurtTitle
+        OLED_NIGHT -> s.themeOledTitle
+        ONE_UI_DYNAMIC -> s.themeDynamicTitle
+        FROSTED_GLASS -> s.themeGlassTitle
+        DAYLIGHT -> s.themeDaylightTitle
+        MIDNIGHT_PURPLE -> s.themePurpleTitle
+        CYBER_NEON -> s.themeCyberTitle
+    }
+
+    fun subtitle(s: WolfStrings): String = when (this) {
+        BOZKURT -> s.themeBozkurtDesc
+        OLED_NIGHT -> s.themeOledDesc
+        ONE_UI_DYNAMIC -> s.themeDynamicDesc
+        FROSTED_GLASS -> s.themeGlassDesc
+        DAYLIGHT -> s.themeDaylightDesc
+        MIDNIGHT_PURPLE -> s.themePurpleDesc
+        CYBER_NEON -> s.themeCyberDesc
+    }
 
     companion object {
         fun fromId(id: String?): WolfThemeId = when (id) {
@@ -65,13 +63,14 @@ data class WolfVisuals(
     val isDark: Boolean,
     val isGlass: Boolean,
     val isBozkurt: Boolean,
-    val isPrivate: Boolean
+    val isPrivate: Boolean,
+    val goldAccent: Color = Color(0xFFD9B45A)
 )
 
 val LocalWolfVisuals = staticCompositionLocalOf {
     WolfVisuals(
         dockAlpha = 1f,
-        borderAlpha = 0.3f,
+        borderAlpha = 0.35f,
         isDark = true,
         isGlass = false,
         isBozkurt = true,
@@ -93,16 +92,17 @@ private fun privateColorScheme(): ColorScheme = darkColorScheme(
 
 private fun buildColorScheme(themeId: WolfThemeId, isSystemDark: Boolean): ColorScheme = when (themeId) {
     WolfThemeId.BOZKURT -> darkColorScheme(
-        primary = Color(0xFF2FC3E3),
-        onPrimary = Color(0xFF04171F),
-        secondary = Color(0xFFA8BAC9),
-        background = Color(0xFF0A1016),
-        onBackground = Color(0xFFEAF3F8),
-        surface = Color(0xFF111B24),
-        onSurface = Color(0xFFEAF3F8),
-        surfaceVariant = Color(0xFF1A2835),
-        onSurfaceVariant = Color(0xFF9BB0C2),
-        outline = Color(0xFF2D4356)
+        primary = Color(0xFF1DC4E8),
+        onPrimary = Color(0xFF031721),
+        secondary = Color(0xFFD9B45A),
+        tertiary = Color(0xFFC7D9E8),
+        background = Color(0xFF071019),
+        onBackground = Color(0xFFEDF6FC),
+        surface = Color(0xFF0E1B28),
+        onSurface = Color(0xFFEDF6FC),
+        surfaceVariant = Color(0xFF16293B),
+        onSurfaceVariant = Color(0xFF9FB8CE),
+        outline = Color(0xFF264963)
     )
     WolfThemeId.OLED_NIGHT -> darkColorScheme(
         primary = Color(0xFF5CC8FF),
@@ -184,52 +184,14 @@ fun WolfTheme(
     }
 
     val visuals = when {
-        isPrivateMode -> WolfVisuals(
-            dockAlpha = 1f,
-            borderAlpha = 0.55f,
-            isDark = true,
-            isGlass = false,
-            isBozkurt = false,
-            isPrivate = true
-        )
-        themeId == WolfThemeId.FROSTED_GLASS -> WolfVisuals(
-            dockAlpha = 0.86f,
-            borderAlpha = 0.45f,
-            isDark = true,
-            isGlass = true,
-            isBozkurt = false,
-            isPrivate = false
-        )
-        themeId == WolfThemeId.DAYLIGHT -> WolfVisuals(
-            dockAlpha = 1f,
-            borderAlpha = 0.55f,
-            isDark = false,
-            isGlass = false,
-            isBozkurt = false,
-            isPrivate = false
-        )
-        themeId == WolfThemeId.ONE_UI_DYNAMIC -> WolfVisuals(
-            dockAlpha = 1f,
-            borderAlpha = 0.30f,
-            isDark = systemDark,
-            isGlass = false,
-            isBozkurt = false,
-            isPrivate = false
-        )
-        else -> WolfVisuals(
-            dockAlpha = 1f,
-            borderAlpha = 0.38f,
-            isDark = true,
-            isGlass = false,
-            isBozkurt = themeId == WolfThemeId.BOZKURT,
-            isPrivate = false
-        )
+        isPrivateMode -> WolfVisuals(dockAlpha = 1f, borderAlpha = 0.55f, isDark = true, isGlass = false, isBozkurt = false, isPrivate = true)
+        themeId == WolfThemeId.FROSTED_GLASS -> WolfVisuals(dockAlpha = 0.86f, borderAlpha = 0.45f, isDark = true, isGlass = true, isBozkurt = false, isPrivate = false)
+        themeId == WolfThemeId.DAYLIGHT -> WolfVisuals(dockAlpha = 1f, borderAlpha = 0.55f, isDark = false, isGlass = false, isBozkurt = false, isPrivate = false)
+        themeId == WolfThemeId.ONE_UI_DYNAMIC -> WolfVisuals(dockAlpha = 1f, borderAlpha = 0.30f, isDark = systemDark, isGlass = false, isBozkurt = false, isPrivate = false)
+        else -> WolfVisuals(dockAlpha = 1f, borderAlpha = 0.42f, isDark = true, isGlass = false, isBozkurt = themeId == WolfThemeId.BOZKURT, isPrivate = false)
     }
 
     CompositionLocalProvider(LocalWolfVisuals provides visuals) {
-        MaterialTheme(
-            colorScheme = colors,
-            content = content
-        )
+        MaterialTheme(colorScheme = colors, content = content)
     }
 }

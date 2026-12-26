@@ -7,11 +7,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -21,13 +19,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Delete
@@ -37,11 +34,9 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Smartphone
-import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.Tab
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -69,14 +64,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import com.wolfbrowser.app.BuildConfig
 import com.wolfbrowser.app.browser.BrowserTab
 import com.wolfbrowser.app.browser.DownloadEntry
 import com.wolfbrowser.app.browser.DownloadHelper
@@ -87,18 +82,15 @@ import com.wolfbrowser.app.browser.ExternalAppMatch
 import com.wolfbrowser.app.browser.InstallPromptRequest
 import com.wolfbrowser.app.browser.PendingDownload
 import com.wolfbrowser.app.browser.formatByteSize
-import com.wolfbrowser.app.data.DownloadMode
-import com.wolfbrowser.app.data.SearchEngine
+import com.wolfbrowser.app.data.WolfStrings
 import com.wolfbrowser.app.data.extractHostLabel
 import com.wolfbrowser.app.data.isUrlKeepAlive
-import com.wolfbrowser.app.data.normalizeDomain
-import com.wolfbrowser.app.theme.WolfThemeId
-import com.wolfbrowser.app.update.ReleaseInfo
 import com.wolfbrowser.app.update.UpdateState
 import org.mozilla.geckoview.GeckoView
 
 @Composable
 fun QuickMenuSheet(
+    s: WolfStrings,
     activeTab: BrowserTab,
     isPrivateMode: Boolean,
     extensionManager: ExtensionManager,
@@ -128,18 +120,18 @@ fun QuickMenuSheet(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            MenuActionTile(Icons.Rounded.Add, "Yeni Sekme", Modifier.weight(1f)) { onNewTab(isPrivateMode) }
+            MenuActionTile(Icons.Rounded.Add, s.newTab, Modifier.weight(1f)) { onNewTab(isPrivateMode) }
             MenuActionTile(
                 icon = Icons.Rounded.VisibilityOff,
-                label = if (isPrivateMode) "Normal" else "Gizli Mod",
+                label = if (isPrivateMode) s.normalMode else s.privateMode,
                 modifier = Modifier.weight(1f),
                 highlighted = isPrivateMode,
                 onClick = onTogglePrivateMode
             )
-            MenuActionTile(Icons.Rounded.Home, "Ana Sayfa", Modifier.weight(1f), onClick = onHome)
+            MenuActionTile(Icons.Rounded.Home, s.home, Modifier.weight(1f), onClick = onHome)
             MenuActionTile(
                 icon = if (activeTab.desktopMode.value) Icons.Rounded.Smartphone else Icons.Rounded.Computer,
-                label = if (activeTab.desktopMode.value) "Mobil" else "Masaustu",
+                label = if (activeTab.desktopMode.value) s.mobile else s.desktop,
                 modifier = Modifier.weight(1f),
                 highlighted = activeTab.desktopMode.value,
                 onClick = onToggleDesktop
@@ -150,18 +142,18 @@ fun QuickMenuSheet(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            MenuActionTile(Icons.Rounded.Tab, "Sekmeler", Modifier.weight(1f), onClick = onOpenTabs)
-            MenuActionTile(Icons.Rounded.Extension, "Eklentiler", Modifier.weight(1f), onClick = onOpenExtensions)
+            MenuActionTile(Icons.Rounded.Tab, s.tabs, Modifier.weight(1f), onClick = onOpenTabs)
+            MenuActionTile(Icons.Rounded.Extension, s.extensions, Modifier.weight(1f), onClick = onOpenExtensions)
             MenuActionTile(
                 icon = Icons.Rounded.Download,
-                label = if (activeDownloadCount > 0) "Indir ($activeDownloadCount)" else "Indirmeler",
+                label = if (activeDownloadCount > 0) "${s.downloads} ($activeDownloadCount)" else s.downloads,
                 modifier = Modifier.weight(1f),
                 highlighted = activeDownloadCount > 0,
                 onClick = onOpenDownloads
             )
             MenuActionTile(
                 icon = Icons.Rounded.Settings,
-                label = "Ayarlar",
+                label = s.settings,
                 modifier = Modifier.weight(1f),
                 highlighted = updateState is UpdateState.Available,
                 onClick = onOpenSettings
@@ -174,14 +166,14 @@ fun QuickMenuSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Eklenti Seridi",
+                    text = s.extensionStrip,
                     color = colors.onSurface,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f)
                 )
                 Text(
-                    text = "Yonet",
+                    text = s.manage,
                     color = colors.primary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
@@ -204,11 +196,7 @@ fun QuickMenuSheet(
                     ) {
                         Icon(Icons.Rounded.Extension, null, tint = colors.primary, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = "uBlock Origin, Tampermonkey veya .xpi eklentisi kurmak icin dokun",
-                            color = colors.onSurfaceVariant,
-                            fontSize = 12.sp
-                        )
+                        Text(s.extensionStripEmpty, color = colors.onSurfaceVariant, fontSize = 12.sp)
                     }
                 }
             } else {
@@ -238,12 +226,7 @@ fun QuickMenuSheet(
                                                 .clip(RoundedCornerShape(8.dp))
                                         )
                                     } else {
-                                        Icon(
-                                            Icons.Rounded.Extension,
-                                            null,
-                                            tint = colors.primary,
-                                            modifier = Modifier.size(28.dp)
-                                        )
+                                        Icon(Icons.Rounded.Extension, null, tint = colors.primary, modifier = Modifier.size(28.dp))
                                     }
                                     val badge = act?.badgeText
                                     if (!badge.isNullOrBlank()) {
@@ -254,12 +237,7 @@ fun QuickMenuSheet(
                                                 .background(colors.primary)
                                                 .padding(horizontal = 3.dp, vertical = 1.dp)
                                         ) {
-                                            Text(
-                                                text = badge,
-                                                color = colors.onPrimary,
-                                                fontSize = 8.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
+                                            Text(badge, color = colors.onPrimary, fontSize = 8.sp, fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 }
@@ -307,372 +285,83 @@ private fun MenuActionTile(
 }
 
 @Composable
-fun SettingsSheet(
-    currentUrl: String,
-    themeId: WolfThemeId,
-    searchEngine: SearchEngine,
-    downloadMode: DownloadMode,
-    securePrivateMode: Boolean,
-    trackingProtection: Boolean,
-    keepAliveDomains: Set<String>,
-    updateState: UpdateState,
-    onSelectTheme: (WolfThemeId) -> Unit,
-    onSelectSearchEngine: (SearchEngine) -> Unit,
-    onSelectDownloadMode: (DownloadMode) -> Unit,
-    onToggleSecurePrivate: (Boolean) -> Unit,
-    onToggleTrackingProtection: (Boolean) -> Unit,
-    onUpdateKeepAliveDomains: (Set<String>) -> Unit,
-    onOpenExtensions: () -> Unit,
-    onCheckUpdates: () -> Unit,
-    onDownloadUpdate: (ReleaseInfo) -> Unit,
-    onInstallUpdate: (UpdateState.ReadyToInstall) -> Unit
+fun ExtensionsSheet(
+    s: WolfStrings,
+    manager: ExtensionManager,
+    onOpenFirefoxStore: () -> Unit,
+    onPickLocalXpi: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    var domainInput by remember { mutableStateOf("") }
-    val currentDomain = remember(currentUrl) {
-        if (currentUrl == "wolf://home") "" else normalizeDomain(currentUrl)
-    }
+    var showManualUrl by remember { mutableStateOf(false) }
+    var installInput by remember { mutableStateOf("") }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .fillMaxHeight(0.88f)
-            .verticalScroll(rememberScrollState())
+            .fillMaxHeight(0.84f)
             .padding(horizontal = 18.dp)
-            .padding(bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+            .padding(bottom = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Ayarlar", color = colors.onSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(s.extensions, color = colors.onSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            TextButton(onClick = { manager.refresh() }) { Text(s.refresh) }
+        }
 
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Gorunum ve Temalar", color = colors.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(WolfThemeId.entries) { candidate ->
-                    val selected = candidate == themeId
-                    Surface(
-                        modifier = Modifier
-                            .width(134.dp)
-                            .clickable { onSelectTheme(candidate) },
-                        shape = RoundedCornerShape(16.dp),
-                        color = candidate.previewBg,
-                        border = BorderStroke(
-                            width = if (selected) 2.dp else 1.dp,
-                            color = if (selected) colors.primary else colors.outline.copy(alpha = 0.4f)
-                        )
-                    ) {
-                        Column(modifier = Modifier.padding(11.dp)) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(Modifier.size(16.dp).clip(CircleShape).background(candidate.previewAccent))
-                                Box(Modifier.size(12.dp).clip(CircleShape).background(candidate.previewSurface))
-                                if (selected) {
-                                    Spacer(Modifier.weight(1f))
-                                    Icon(Icons.Rounded.CheckCircle, null, tint = candidate.previewAccent, modifier = Modifier.size(16.dp))
-                                }
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            Text(
-                                text = candidate.title,
-                                color = if (candidate == WolfThemeId.DAYLIGHT) Color(0xFF1B1D20) else Color.White,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1
-                            )
-                            Text(
-                                text = candidate.subtitle,
-                                color = if (candidate == WolfThemeId.DAYLIGHT) Color(0xFF5D6168) else Color(0xFFA8B3C2),
-                                fontSize = 10.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
+        Button(
+            onClick = onOpenFirefoxStore,
+            enabled = !manager.isBusy.value,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(Icons.Rounded.Storefront, null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(s.openFirefoxStore)
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = onPickLocalXpi,
+                enabled = !manager.isBusy.value,
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(Icons.Rounded.FolderOpen, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(s.pickLocalXpi, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            TextButton(onClick = { showManualUrl = !showManualUrl }) {
+                Text(s.manualUrlToggle, fontSize = 12.sp)
             }
         }
 
-        HorizontalDivider(color = colors.outline.copy(alpha = 0.25f))
-
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Arama Motoru", color = colors.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(SearchEngine.entries) { engine ->
-                    FilterChip(
-                        selected = engine == searchEngine,
-                        onClick = { onSelectSearchEngine(engine) },
-                        label = { Text(engine.label, fontSize = 12.sp) }
-                    )
-                }
-            }
-        }
-
-        HorizontalDivider(color = colors.outline.copy(alpha = 0.25f))
-
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Gizlilik ve Koruma", color = colors.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            SettingsSwitchRow(
-                icon = Icons.Rounded.Security,
-                title = "Gizli modda ekran goruntusu engelle",
-                subtitle = "Son uygulamalar onizlemesini ve ekran kaydini gizler",
-                checked = securePrivateMode,
-                onCheckedChange = onToggleSecurePrivate
-            )
-            SettingsSwitchRow(
-                icon = Icons.Rounded.Shield,
-                title = "Dahili takipci engelleme",
-                subtitle = "uBlock Origin kuruluysa cift taramayi onlemek icin kapat",
-                checked = trackingProtection,
-                onCheckedChange = onToggleTrackingProtection
-            )
-            OutlinedButton(onClick = onOpenExtensions, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Rounded.Extension, null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Eklenti Yoneticisini Ac")
-            }
-        }
-
-        HorizontalDivider(color = colors.outline.copy(alpha = 0.25f))
-
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Canli Tutma Beyaz Listesi", color = colors.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            Text(
-                text = "Buradaki siteler arka plandayken aktif tutulur ve uyutulmaz.",
-                color = colors.onSurfaceVariant,
-                fontSize = 12.sp
-            )
+        if (showManualUrl) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedTextField(
-                    value = domainInput,
-                    onValueChange = { domainInput = it },
-                    placeholder = { Text("ornek: erolabs.com", fontSize = 12.sp) },
+                    value = installInput,
+                    onValueChange = { installInput = it },
+                    placeholder = { Text(s.manualUrlHint, fontSize = 12.sp) },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Uri
+                    ),
                     modifier = Modifier.weight(1f)
                 )
                 Button(
                     onClick = {
-                        val cleaned = normalizeDomain(domainInput)
-                        if (cleaned.isNotBlank()) {
-                            onUpdateKeepAliveDomains(keepAliveDomains + cleaned)
-                            domainInput = ""
+                        if (installInput.isNotBlank()) {
+                            manager.installFromUrl(installInput)
+                            installInput = ""
                         }
-                    }
+                    },
+                    enabled = !manager.isBusy.value && installInput.isNotBlank()
                 ) {
-                    Text("Ekle", fontSize = 12.sp)
+                    Text(s.installFromUrl, fontSize = 12.sp)
                 }
-            }
-            if (currentDomain.isNotBlank() && currentDomain !in keepAliveDomains) {
-                TextButton(
-                    onClick = { onUpdateKeepAliveDomains(keepAliveDomains + currentDomain) },
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
-                ) {
-                    Icon(Icons.Rounded.Bolt, null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Acik siteyi ekle: $currentDomain", fontSize = 12.sp)
-                }
-            }
-            keepAliveDomains.sorted().forEach { domain ->
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = colors.surfaceVariant.copy(alpha = 0.55f)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Rounded.Bolt, null, tint = colors.primary, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(domain, color = colors.onSurface, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                        IconButton(
-                            onClick = { onUpdateKeepAliveDomains(keepAliveDomains - domain) },
-                            modifier = Modifier.size(28.dp)
-                        ) {
-                            Icon(Icons.Rounded.Close, "Kaldir", tint = colors.onSurfaceVariant, modifier = Modifier.size(16.dp))
-                        }
-                    }
-                }
-            }
-        }
-
-        HorizontalDivider(color = colors.outline.copy(alpha = 0.25f))
-
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Indirme Yoneticisi", color = colors.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(DownloadMode.entries) { mode ->
-                    FilterChip(
-                        selected = mode == downloadMode,
-                        onClick = { onSelectDownloadMode(mode) },
-                        label = { Text(mode.label, fontSize = 12.sp) }
-                    )
-                }
-            }
-        }
-
-        HorizontalDivider(color = colors.outline.copy(alpha = 0.25f))
-
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = colors.surfaceVariant.copy(alpha = 0.55f),
-            border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.35f))
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.SystemUpdate, null, tint = colors.primary, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Uygulama Guncellemesi", color = colors.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        Text("Surum ${BuildConfig.VERSION_NAME}", color = colors.onSurfaceVariant, fontSize = 11.sp)
-                    }
-                }
-                when (updateState) {
-                    UpdateState.Idle -> OutlinedButton(onClick = onCheckUpdates, modifier = Modifier.fillMaxWidth()) {
-                        Text("Guncellemeleri Denetle")
-                    }
-                    UpdateState.Checking -> {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                        Text("GitHub Releases kontrol ediliyor...", color = colors.onSurfaceVariant, fontSize = 12.sp)
-                    }
-                    is UpdateState.UpToDate -> {
-                        Text("Uygulama guncel.", color = colors.primary, fontSize = 12.sp)
-                        OutlinedButton(onClick = onCheckUpdates, modifier = Modifier.fillMaxWidth()) {
-                            Text("Tekrar Denetle")
-                        }
-                    }
-                    is UpdateState.Available -> {
-                        Text("Yeni surum hazir: ${updateState.info.tagName}", color = colors.onSurface, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                        Text(updateState.info.notes, color = colors.onSurfaceVariant, fontSize = 11.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                        Button(onClick = { onDownloadUpdate(updateState.info) }, modifier = Modifier.fillMaxWidth()) {
-                            Text("Indir ve Guncelle")
-                        }
-                    }
-                    is UpdateState.Downloading -> {
-                        if (updateState.progress >= 0) {
-                            LinearProgressIndicator(progress = { updateState.progress / 100f }, modifier = Modifier.fillMaxWidth())
-                            Text("Indiriliyor: %${updateState.progress}", color = colors.onSurfaceVariant, fontSize = 12.sp)
-                        } else {
-                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                            Text("Indiriliyor...", color = colors.onSurfaceVariant, fontSize = 12.sp)
-                        }
-                    }
-                    is UpdateState.ReadyToInstall -> Button(onClick = { onInstallUpdate(updateState) }, modifier = Modifier.fillMaxWidth()) {
-                        Text("Kurulumu Baslat")
-                    }
-                    is UpdateState.Error -> {
-                        Text(updateState.message, color = colors.error, fontSize = 12.sp)
-                        OutlinedButton(onClick = onCheckUpdates, modifier = Modifier.fillMaxWidth()) {
-                            Text("Tekrar Dene")
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SettingsSwitchRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    val colors = MaterialTheme.colorScheme
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(icon, null, tint = colors.primary, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = colors.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-            Text(subtitle, color = colors.onSurfaceVariant, fontSize = 11.sp)
-        }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
-    }
-}
-
-@Composable
-fun ExtensionsSheet(
-    manager: ExtensionManager,
-    onPickLocalXpi: () -> Unit
-) {
-    val colors = MaterialTheme.colorScheme
-    var installInput by remember { mutableStateOf("") }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .fillMaxHeight(0.86f)
-            .padding(horizontal = 18.dp)
-            .padding(bottom = 22.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Eklentiler", color = colors.onSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            TextButton(onClick = { manager.refresh() }) { Text("Yenile") }
-        }
-
-        OutlinedTextField(
-            value = installInput,
-            onValueChange = { installInput = it },
-            placeholder = { Text("Mozilla eklenti veya .xpi baglantisi", fontSize = 12.sp) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-                onClick = {
-                    if (installInput.isNotBlank()) {
-                        manager.installFromUrl(installInput)
-                        installInput = ""
-                    }
-                },
-                enabled = !manager.isBusy.value && installInput.isNotBlank(),
-                modifier = Modifier.weight(1f)
-            ) {
-                Text("Baglantidan Kur", fontSize = 12.sp)
-            }
-            OutlinedButton(
-                onClick = onPickLocalXpi,
-                enabled = !manager.isBusy.value,
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(Icons.Rounded.FolderOpen, null, modifier = Modifier.size(15.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(".xpi Sec", fontSize = 12.sp)
-            }
-        }
-
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val presets = listOf(
-                "uBlock Origin" to "https://addons.mozilla.org/firefox/addon/ublock-origin/",
-                "Tampermonkey" to "https://addons.mozilla.org/firefox/addon/tampermonkey/",
-                "Dark Reader" to "https://addons.mozilla.org/firefox/addon/darkreader/"
-            )
-            items(presets) { (name, url) ->
-                FilterChip(
-                    selected = false,
-                    onClick = { manager.installFromUrl(url) },
-                    label = { Text("+ $name", fontSize = 12.sp) }
-                )
             }
         }
 
@@ -694,7 +383,7 @@ fun ExtensionsSheet(
                 ) {
                     Text(statusMsg, color = colors.onSurface, fontSize = 12.sp, modifier = Modifier.weight(1f))
                     IconButton(onClick = { manager.message.value = null }, modifier = Modifier.size(24.dp)) {
-                        Icon(Icons.Rounded.Close, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(15.dp))
+                        Icon(Icons.Rounded.Close, s.close, tint = colors.onSurfaceVariant, modifier = Modifier.size(15.dp))
                     }
                 }
             }
@@ -709,7 +398,7 @@ fun ExtensionsSheet(
                     .weight(1f),
                 contentAlignment = Alignment.Center
             ) {
-                Text("Henuz kurulu eklenti yok.", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                Text(s.noExtensionsInstalled, color = colors.onSurfaceVariant, fontSize = 13.sp)
             }
         } else {
             LazyColumn(
@@ -744,18 +433,14 @@ fun ExtensionsSheet(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Text(
-                                    text = "v${ext.metaData.version ?: "?"}",
-                                    color = colors.onSurfaceVariant,
-                                    fontSize = 11.sp
-                                )
+                                Text("v${ext.metaData.version ?: "?"}", color = colors.onSurfaceVariant, fontSize = 11.sp)
                             }
                             Switch(
                                 checked = ext.metaData.enabled,
                                 onCheckedChange = { manager.toggleEnabled(ext, it) }
                             )
                             IconButton(onClick = { manager.uninstall(ext) }) {
-                                Icon(Icons.Rounded.Delete, "Kaldir", tint = colors.error, modifier = Modifier.size(19.dp))
+                                Icon(Icons.Rounded.Delete, s.remove, tint = colors.error, modifier = Modifier.size(19.dp))
                             }
                         }
                     }
@@ -766,7 +451,7 @@ fun ExtensionsSheet(
 }
 
 @Composable
-fun DownloadsSheet(downloadHelper: DownloadHelper) {
+fun DownloadsSheet(s: WolfStrings, downloadHelper: DownloadHelper) {
     val colors = MaterialTheme.colorScheme
     Column(
         modifier = Modifier
@@ -776,7 +461,7 @@ fun DownloadsSheet(downloadHelper: DownloadHelper) {
             .padding(bottom = 22.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("Indirmeler", color = colors.onSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Text(s.downloads, color = colors.onSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold)
         if (downloadHelper.entries.isEmpty()) {
             Box(
                 modifier = Modifier
@@ -784,7 +469,7 @@ fun DownloadsSheet(downloadHelper: DownloadHelper) {
                     .weight(1f),
                 contentAlignment = Alignment.Center
             ) {
-                Text("Henuz indirme yapilmadi.", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                Text(s.downloadsEmpty, color = colors.onSurfaceVariant, fontSize = 13.sp)
             }
         } else {
             LazyColumn(
@@ -793,6 +478,7 @@ fun DownloadsSheet(downloadHelper: DownloadHelper) {
             ) {
                 items(downloadHelper.entries, key = { it.id }) { entry ->
                     DownloadItemCard(
+                        s = s,
                         entry = entry,
                         onCancel = { downloadHelper.cancelDownload(entry) },
                         onOpen = { downloadHelper.openDownloadedFile(entry) }
@@ -805,6 +491,7 @@ fun DownloadsSheet(downloadHelper: DownloadHelper) {
 
 @Composable
 private fun DownloadItemCard(
+    s: WolfStrings,
     entry: DownloadEntry,
     onCancel: () -> Unit,
     onOpen: () -> Unit
@@ -825,28 +512,25 @@ private fun DownloadItemCard(
                     Text(entry.fileName, color = colors.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     val info = when (status) {
                         DownloadStatus.DOWNLOADING -> if (total > 0L) "${formatByteSize(done)} / ${formatByteSize(total)}" else formatByteSize(done)
-                        DownloadStatus.COMPLETED -> "Tamamlandi - ${formatByteSize(done)}"
-                        DownloadStatus.CANCELED -> "Iptal edildi"
-                        DownloadStatus.FAILED -> entry.message.value.ifBlank { "Indirme hatasi" }
+                        DownloadStatus.COMPLETED -> "${s.downloadCompleted} - ${formatByteSize(done)}"
+                        DownloadStatus.CANCELED -> s.downloadCanceled
+                        DownloadStatus.FAILED -> entry.message.value.ifBlank { s.downloadFailed }
                     }
                     Text(info, color = colors.onSurfaceVariant, fontSize = 11.sp)
                 }
                 when (status) {
                     DownloadStatus.DOWNLOADING -> IconButton(onClick = onCancel) {
-                        Icon(Icons.Rounded.Close, "Iptal", tint = colors.error)
+                        Icon(Icons.Rounded.Close, s.cancel, tint = colors.error)
                     }
                     DownloadStatus.COMPLETED -> IconButton(onClick = onOpen) {
-                        Icon(Icons.Rounded.OpenInNew, "Ac", tint = colors.primary)
+                        Icon(Icons.Rounded.OpenInNew, s.open, tint = colors.primary)
                     }
                     else -> Unit
                 }
             }
             if (status == DownloadStatus.DOWNLOADING) {
                 if (total > 0L) {
-                    LinearProgressIndicator(
-                        progress = { (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    LinearProgressIndicator(progress = { (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
                 } else {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
@@ -857,6 +541,7 @@ private fun DownloadItemCard(
 
 @Composable
 fun TabSwitcherSheet(
+    s: WolfStrings,
     allTabs: List<BrowserTab>,
     activeTabId: String,
     isPrivateMode: Boolean,
@@ -884,17 +569,17 @@ fun TabSwitcherSheet(
             FilterChip(
                 selected = !isPrivateMode,
                 onClick = { onSwitchMode(false) },
-                label = { Text("Normal $normalCount", fontSize = 12.sp) }
+                label = { Text("${s.normalMode} $normalCount", fontSize = 12.sp) }
             )
             FilterChip(
                 selected = isPrivateMode,
                 onClick = { onSwitchMode(true) },
                 leadingIcon = { Icon(Icons.Rounded.VisibilityOff, null, modifier = Modifier.size(15.dp)) },
-                label = { Text("Gizli $privateCount", fontSize = 12.sp) }
+                label = { Text("${s.privateModeShort} $privateCount", fontSize = 12.sp) }
             )
             Spacer(Modifier.weight(1f))
             IconButton(onClick = { onNewTab(isPrivateMode) }) {
-                Icon(Icons.Rounded.Add, "Yeni Sekme", tint = colors.primary)
+                Icon(Icons.Rounded.Add, s.newTab, tint = colors.primary)
             }
         }
 
@@ -902,7 +587,7 @@ fun TabSwitcherSheet(
             OutlinedButton(onClick = onClearPrivateTabs, modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Rounded.Delete, null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Tum Gizli Sekmeleri Kapat", fontSize = 12.sp)
+                Text(s.closeAllPrivate, fontSize = 12.sp)
             }
         }
 
@@ -936,14 +621,14 @@ fun TabSwitcherSheet(
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(tab.title.value, color = colors.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(extractHostLabel(tab.url.value), color = colors.onSurfaceVariant, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(extractHostLabel(tab.url.value, s.addressPlaceholder), color = colors.onSurfaceVariant, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         if (keepAlive) {
-                            Icon(Icons.Rounded.Bolt, "Canli tutuluyor", tint = colors.primary, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Bolt, s.keepAliveActive, tint = colors.primary, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                         }
                         IconButton(onClick = { onCloseTab(tab.id) }, modifier = Modifier.size(30.dp)) {
-                            Icon(Icons.Rounded.Close, "Kapat", tint = colors.onSurfaceVariant, modifier = Modifier.size(17.dp))
+                            Icon(Icons.Rounded.Close, s.close, tint = colors.onSurfaceVariant, modifier = Modifier.size(17.dp))
                         }
                     }
                 }
@@ -955,6 +640,7 @@ fun TabSwitcherSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ExtensionPopupSheet(
+    s: WolfStrings,
     popup: ExtensionPopupState,
     onDismiss: () -> Unit
 ) {
@@ -977,7 +663,7 @@ fun ExtensionPopupSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(popup.title, color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, "Kapat") }
+                IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, s.close) }
             }
             AndroidView(
                 modifier = Modifier
@@ -996,48 +682,49 @@ fun ExtensionPopupSheet(
 }
 
 @Composable
-fun InstallPromptDialog(request: InstallPromptRequest) {
+fun InstallPromptDialog(s: WolfStrings, request: InstallPromptRequest) {
     var allowPrivate by remember(request) { mutableStateOf(true) }
     AlertDialog(
         onDismissRequest = { request.onDecision(false, false) },
-        title = { Text("Eklenti Kurulsun mu?") },
+        title = { Text(s.installExtensionTitle) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(request.extension.metaData.name ?: request.extension.id, fontWeight = FontWeight.SemiBold)
                 if (request.permissions.isNotEmpty()) {
-                    Text("Izinler: ${request.permissions.joinToString(", ")}", fontSize = 12.sp)
+                    Text("${s.permissionsLabel}: ${request.permissions.joinToString(", ")}", fontSize = 12.sp)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Gizli modda calissin", fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    Text(s.allowInPrivate, fontSize = 12.sp, modifier = Modifier.weight(1f))
                     Switch(checked = allowPrivate, onCheckedChange = { allowPrivate = it })
                 }
             }
         },
         confirmButton = {
-            Button(onClick = { request.onDecision(true, allowPrivate) }) { Text("Kur") }
+            Button(onClick = { request.onDecision(true, allowPrivate) }) { Text(s.installAction) }
         },
         dismissButton = {
-            TextButton(onClick = { request.onDecision(false, false) }) { Text("Vazgec") }
+            TextButton(onClick = { request.onDecision(false, false) }) { Text(s.cancel) }
         }
     )
 }
 
 @Composable
 fun DownloadChooserDialog(
+    s: WolfStrings,
     pending: PendingDownload,
     downloadHelper: DownloadHelper
 ) {
     AlertDialog(
         onDismissRequest = { downloadHelper.dismissPending() },
-        title = { Text("Indirme Secimi") },
+        title = { Text(s.downloadChoiceTitle) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(pending.fileName, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (pending.contentLength > 0L) {
-                    Text("Boyut: ${formatByteSize(pending.contentLength)}", fontSize = 12.sp)
+                    Text("${s.downloadSizeLabel}: ${formatByteSize(pending.contentLength)}", fontSize = 12.sp)
                 }
                 Button(onClick = { downloadHelper.startInternalDownload(pending) }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Wolf Dahili Indir")
+                    Text(s.downloadInternalBtn)
                 }
                 if (downloadHelper.isOneDmInstalled()) {
                     OutlinedButton(
@@ -1049,7 +736,7 @@ fun DownloadChooserDialog(
                             )
                         },
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text("1DM ile Indir") }
+                    ) { Text("1DM") }
                 }
                 if (downloadHelper.isAdmInstalled()) {
                     OutlinedButton(
@@ -1057,22 +744,23 @@ fun DownloadChooserDialog(
                             downloadHelper.openInExternalManager(pending, listOf("com.dv.adm.pay", "com.dv.adm"), "ADM")
                         },
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text("ADM ile Indir") }
+                    ) { Text("ADM") }
                 }
                 OutlinedButton(onClick = { downloadHelper.openSystemChooser(pending) }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Diger Uygulama Sec")
+                    Text(s.downloadOtherBtn)
                 }
             }
         },
         confirmButton = {},
         dismissButton = {
-            TextButton(onClick = { downloadHelper.dismissPending() }) { Text("Iptal") }
+            TextButton(onClick = { downloadHelper.dismissPending() }) { Text(s.cancel) }
         }
     )
 }
 
 @Composable
 fun AppLinkPickerDialog(
+    s: WolfStrings,
     url: String,
     matches: List<ExternalAppMatch>,
     onPick: (ExternalAppMatch) -> Unit,
@@ -1080,10 +768,10 @@ fun AppLinkPickerDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Uygulamada Ac") },
+        title = { Text(s.openInAppTitle) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(extractHostLabel(url), fontSize = 12.sp)
+                Text(extractHostLabel(url, s.addressPlaceholder), fontSize = 12.sp)
                 matches.forEach { match ->
                     Surface(
                         modifier = Modifier
@@ -1105,6 +793,6 @@ fun AppLinkPickerDialog(
             }
         },
         confirmButton = {},
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Kapat") } }
+        dismissButton = { TextButton(onClick = onDismiss) { Text(s.close) } }
     )
 }

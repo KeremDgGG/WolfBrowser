@@ -2,6 +2,7 @@ package com.wolfbrowser.app.browser
 
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
@@ -19,6 +20,7 @@ class BrowserTab(
     trackingProtection: Boolean = true,
     private val onNewSessionRequested: (isPrivate: Boolean) -> BrowserTab,
     private val onCloseRequested: (tabId: String) -> Unit,
+    private val onExtensionDownloadRequested: (url: String) -> Unit,
     private val onDownloadRequested: (response: WebResponse, referer: String) -> Unit,
     private val onStateChanged: () -> Unit
 ) {
@@ -45,6 +47,17 @@ class BrowserTab(
 
     init {
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
+            override fun onLoadRequest(
+                session: GeckoSession,
+                request: GeckoSession.NavigationDelegate.LoadRequest
+            ): GeckoResult<AllowOrDeny>? {
+                if (isXpiDownloadUrl(request.uri)) {
+                    onExtensionDownloadRequested(request.uri)
+                    return GeckoResult.fromValue(AllowOrDeny.DENY)
+                }
+                return null
+            }
+
             override fun onLocationChange(
                 session: GeckoSession,
                 url: String?,
@@ -85,7 +98,19 @@ class BrowserTab(
             }
 
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
-                onDownloadRequested(response, this@BrowserTab.url.value)
+                val mime = response.headers.entries
+                    .firstOrNull { it.key.equals("content-type", ignoreCase = true) }?.value.orEmpty()
+                val disp = response.headers.entries
+                    .firstOrNull { it.key.equals("content-disposition", ignoreCase = true) }?.value.orEmpty()
+                if (mime.contains("xpinstall", ignoreCase = true) ||
+                    disp.contains(".xpi", ignoreCase = true) ||
+                    isXpiDownloadUrl(response.uri)
+                ) {
+                    runCatching { response.body?.close() }
+                    onExtensionDownloadRequested(response.uri)
+                } else {
+                    onDownloadRequested(response, this@BrowserTab.url.value)
+                }
             }
         }
 
@@ -128,10 +153,10 @@ class BrowserTab(
         }
     }
 
-    fun navigate(targetUrl: String, runtime: GeckoRuntime, trackingProtection: Boolean) {
+    fun navigate(targetUrl: String, runtime: GeckoRuntime, trackingProtection: Boolean, homeTitle: String) {
         url.value = targetUrl
         if (targetUrl == "wolf://home") {
-            title.value = if (isPrivate) "Gizli Sekme" else "Yeni Sekme"
+            title.value = homeTitle
             isLoading.value = false
             canGoBack.value = false
             needsLazyLoad = false

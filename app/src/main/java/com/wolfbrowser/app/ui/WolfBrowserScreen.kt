@@ -2,7 +2,6 @@ package com.wolfbrowser.app.ui
 
 import android.view.View
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
@@ -45,6 +44,7 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
@@ -89,6 +89,8 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -101,42 +103,35 @@ import com.wolfbrowser.app.browser.DownloadHelper
 import com.wolfbrowser.app.browser.DownloadStatus
 import com.wolfbrowser.app.browser.ExtensionManager
 import com.wolfbrowser.app.browser.ExternalAppMatch
-import com.wolfbrowser.app.data.DownloadMode
+import com.wolfbrowser.app.data.QuickShortcut
 import com.wolfbrowser.app.data.SearchEngine
+import com.wolfbrowser.app.data.WolfStrings
 import com.wolfbrowser.app.data.extractHostLabel
 import com.wolfbrowser.app.data.isUrlKeepAlive
 import com.wolfbrowser.app.data.normalizeAddressInput
 import com.wolfbrowser.app.theme.LocalWolfVisuals
-import com.wolfbrowser.app.theme.WolfThemeId
-import com.wolfbrowser.app.update.ReleaseInfo
 import com.wolfbrowser.app.update.UpdateState
 import kotlinx.coroutines.delay
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoView
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
-private data class QuickSite(val label: String, val url: String, val accent: Color)
-
-private val defaultQuickSites = listOf(
-    QuickSite("Google", "https://www.google.com", Color(0xFF4285F4)),
-    QuickSite("YouTube", "https://m.youtube.com", Color(0xFFFF3B30)),
-    QuickSite("GitHub", "https://github.com", Color(0xFF8B949E)),
-    QuickSite("Reddit", "https://www.reddit.com", Color(0xFFFF6A00))
-)
-
-private enum class ActiveSheet { NONE, MENU, SETTINGS, EXTENSIONS, DOWNLOADS, TABS }
+private enum class ActiveSheet { NONE, MENU, EXTENSIONS, DOWNLOADS, TABS }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WolfBrowserScreen(
+    s: WolfStrings,
     runtime: GeckoRuntime,
     allTabs: List<BrowserTab>,
     visibleTabs: List<BrowserTab>,
     activeTab: BrowserTab,
     isPrivateMode: Boolean,
-    themeId: WolfThemeId,
     searchEngine: SearchEngine,
-    downloadMode: DownloadMode,
-    securePrivateMode: Boolean,
+    shortcuts: List<QuickShortcut>,
+    showAppLinkIcon: Boolean,
     trackingProtection: Boolean,
     keepAliveDomains: Set<String>,
     extensionManager: ExtensionManager,
@@ -147,16 +142,9 @@ fun WolfBrowserScreen(
     onNewTab: (Boolean) -> Unit,
     onCloseTab: (String) -> Unit,
     onClearPrivateTabs: () -> Unit,
-    onSelectTheme: (WolfThemeId) -> Unit,
-    onSelectSearchEngine: (SearchEngine) -> Unit,
-    onSelectDownloadMode: (DownloadMode) -> Unit,
-    onToggleSecurePrivate: (Boolean) -> Unit,
-    onToggleTrackingProtection: (Boolean) -> Unit,
-    onUpdateKeepAliveDomains: (Set<String>) -> Unit,
-    onPickLocalXpi: () -> Unit,
-    onCheckUpdates: () -> Unit,
-    onDownloadUpdate: (ReleaseInfo) -> Unit,
-    onInstallUpdate: (UpdateState.ReadyToInstall) -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenFirefoxStore: () -> Unit,
+    onPickLocalXpi: () -> Unit
 ) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
@@ -194,8 +182,8 @@ fun WolfBrowserScreen(
         }
     }
 
-    LaunchedEffect(currentUrl) {
-        appMatches = if (isHome) {
+    LaunchedEffect(currentUrl, showAppLinkIcon) {
+        appMatches = if (isHome || !showAppLinkIcon) {
             emptyList()
         } else {
             AppLinkResolver.findAppsForUrl(context, currentUrl)
@@ -224,7 +212,7 @@ fun WolfBrowserScreen(
         editingUrl = false
         focusManager.clearFocus()
         keyboard?.hide()
-        activeTab.navigate(dest, runtime, trackingProtection)
+        activeTab.navigate(dest, runtime, trackingProtection, if (isPrivateMode) s.privateTab else s.newTab)
     }
 
     BackHandler {
@@ -242,7 +230,11 @@ fun WolfBrowserScreen(
     }
 
     val dockBg = colors.surface.copy(alpha = visuals.dockAlpha)
-    val dockBorder = colors.outline.copy(alpha = visuals.borderAlpha)
+    val dockBorder = if (visuals.isBozkurt) {
+        visuals.goldAccent.copy(alpha = 0.42f)
+    } else {
+        colors.outline.copy(alpha = visuals.borderAlpha)
+    }
     val clipText = clipboard.getText()?.text?.trim().orEmpty()
 
     Column(
@@ -281,15 +273,48 @@ fun WolfBrowserScreen(
                 exit = fadeOut()
             ) {
                 WolfHomeView(
+                    s = s,
                     searchEngine = searchEngine,
+                    shortcuts = shortcuts,
                     clipboardText = clipText,
                     onOpenUrl = submitUrl
                 )
             }
         }
 
-        val banner = downloadHelper.statusBanner.value
-        if (!banner.isNullOrBlank() && activeSheet == ActiveSheet.NONE) {
+        val extMsg = extensionManager.message.value
+        val dlBanner = downloadHelper.statusBanner.value
+        if (!extMsg.isNullOrBlank() && activeSheet == ActiveSheet.NONE) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .clickable {
+                        extensionManager.refresh()
+                        activeSheet = ActiveSheet.EXTENSIONS
+                    },
+                shape = RoundedCornerShape(12.dp),
+                color = colors.surfaceVariant,
+                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.5f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.Extension, null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(extMsg, color = colors.onSurface, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Icon(
+                        Icons.Rounded.Close,
+                        s.close,
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clickable { extensionManager.message.value = null }
+                    )
+                }
+            }
+        } else if (!dlBanner.isNullOrBlank() && activeSheet == ActiveSheet.NONE) {
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -308,10 +333,10 @@ fun WolfBrowserScreen(
                 ) {
                     Icon(Icons.Rounded.Download, null, tint = colors.primary, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(banner, color = colors.onSurface, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text(dlBanner, color = colors.onSurface, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     Icon(
                         Icons.Rounded.Close,
-                        "Kapat",
+                        s.close,
                         tint = colors.onSurfaceVariant,
                         modifier = Modifier
                             .size(16.dp)
@@ -324,7 +349,7 @@ fun WolfBrowserScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 10.dp, vertical = 4.dp)
-                    .clickable { activeSheet = ActiveSheet.SETTINGS },
+                    .clickable(onClick = onOpenSettings),
                 shape = RoundedCornerShape(12.dp),
                 color = colors.surfaceVariant,
                 border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.5f))
@@ -335,8 +360,8 @@ fun WolfBrowserScreen(
                 ) {
                     Icon(Icons.Rounded.SystemUpdate, null, tint = colors.primary, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Yeni surum hazir: ${updateState.info.tagName}", color = colors.onSurface, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                    Text("Guncelle", color = colors.primary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("${s.newVersionReady}: ${updateState.info.tagName}", color = colors.onSurface, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                    Text(s.updateNow, color = colors.primary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -360,7 +385,7 @@ fun WolfBrowserScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(2.5.dp),
-                        color = colors.primary,
+                        color = if (visuals.isBozkurt) visuals.goldAccent else colors.primary,
                         trackColor = Color.Transparent
                     )
                 }
@@ -379,13 +404,7 @@ fun WolfBrowserScreen(
                         ) {
                             Icon(Icons.Rounded.ContentPaste, null, tint = colors.primary, modifier = Modifier.size(14.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = clipText,
-                                color = colors.onSurface,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Text(clipText, color = colors.onSurface, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -417,13 +436,13 @@ fun WolfBrowserScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.VisibilityOff,
-                                contentDescription = "Gizli Mod",
+                                contentDescription = s.privateMode,
                                 tint = if (isPrivateMode) colors.primary else colors.onSurfaceVariant,
                                 modifier = Modifier.size(15.dp)
                             )
                             if (isPrivateMode) {
                                 Spacer(Modifier.width(4.dp))
-                                Text("Gizli", color = colors.primary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                Text(s.privateModeShort, color = colors.primary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                             } else if (privateCount > 0) {
                                 Spacer(Modifier.width(4.dp))
                                 Text("$privateCount", color = colors.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -440,6 +459,7 @@ fun WolfBrowserScreen(
                                 val selected = tab.id == activeTab.id
                                 val keepAlive = isUrlKeepAlive(tab.url.value, keepAliveDomains)
                                 TabStripPill(
+                                    s = s,
                                     tab = tab,
                                     selected = selected,
                                     keepAlive = keepAlive,
@@ -457,7 +477,7 @@ fun WolfBrowserScreen(
                                 .clickable { onNewTab(isPrivateMode) },
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Rounded.Add, "Yeni sekme", tint = colors.onSurface, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.Add, s.newTab, tint = colors.onSurface, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -480,7 +500,7 @@ fun WolfBrowserScreen(
                             },
                             modifier = Modifier.size(38.dp)
                         ) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Vazgec", tint = colors.onSurface, modifier = Modifier.size(20.dp))
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, s.back, tint = colors.onSurface, modifier = Modifier.size(20.dp))
                         }
 
                         Row(
@@ -499,7 +519,12 @@ fun WolfBrowserScreen(
                                 singleLine = true,
                                 textStyle = TextStyle(color = colors.onSurface, fontSize = 14.sp),
                                 cursorBrush = SolidColor(colors.primary),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                                keyboardOptions = KeyboardOptions(
+                                    capitalization = KeyboardCapitalization.None,
+                                    autoCorrectEnabled = false,
+                                    keyboardType = KeyboardType.Uri,
+                                    imeAction = ImeAction.Go
+                                ),
                                 keyboardActions = KeyboardActions(onGo = { submitUrl(urlDraft.text) }),
                                 modifier = Modifier
                                     .weight(1f)
@@ -509,7 +534,7 @@ fun WolfBrowserScreen(
                             if (urlDraft.text.isNotEmpty()) {
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Temizle",
+                                    contentDescription = s.clear,
                                     tint = colors.onSurfaceVariant,
                                     modifier = Modifier
                                         .size(18.dp)
@@ -522,7 +547,7 @@ fun WolfBrowserScreen(
                             onClick = { submitUrl(urlDraft.text) },
                             modifier = Modifier.size(38.dp)
                         ) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowForward, "Git", tint = colors.primary, modifier = Modifier.size(21.dp))
+                            Icon(Icons.AutoMirrored.Rounded.ArrowForward, s.open, tint = colors.primary, modifier = Modifier.size(21.dp))
                         }
                     } else {
                         IconButton(
@@ -532,7 +557,7 @@ fun WolfBrowserScreen(
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Rounded.ArrowBack,
-                                "Geri",
+                                s.back,
                                 tint = if (activeTab.canGoBack.value && !isHome) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.35f),
                                 modifier = Modifier.size(20.dp)
                             )
@@ -545,7 +570,7 @@ fun WolfBrowserScreen(
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Rounded.ArrowForward,
-                                "Ileri",
+                                s.forward,
                                 tint = if (activeTab.canGoForward.value && !isHome) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.35f),
                                 modifier = Modifier.size(20.dp)
                             )
@@ -602,47 +627,52 @@ fun WolfBrowserScreen(
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = extractHostLabel(currentUrl),
+                                text = extractHostLabel(currentUrl, s.addressPlaceholder),
                                 color = if (isHome) colors.onSurfaceVariant else colors.onSurface,
                                 fontSize = 14.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
-                            if (appMatches.isNotEmpty() && !isHome) {
+                            if (showAppLinkIcon && appMatches.isNotEmpty() && !isHome) {
                                 Spacer(Modifier.width(6.dp))
-                                Image(
-                                    bitmap = appMatches.first().icon,
-                                    contentDescription = "Uygulamada ac",
+                                Box(
                                     modifier = Modifier
-                                        .size(24.dp)
-                                        .clip(RoundedCornerShape(7.dp))
+                                        .size(28.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(colors.background.copy(alpha = 0.65f))
+                                        .border(0.8.dp, colors.primary.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
                                         .clickable {
                                             if (appMatches.size == 1) {
                                                 AppLinkResolver.openInApp(context, currentUrl, appMatches.first())
                                             } else {
                                                 showAppPicker = true
                                             }
-                                        }
-                                )
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Image(
+                                        bitmap = appMatches.first().icon,
+                                        contentDescription = s.openInAppTitle,
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                    )
+                                }
                             }
                         }
 
                         IconButton(
                             onClick = {
-                                if (isHome) {
-                                    startEditingUrl()
-                                } else if (isLoading) {
-                                    activeTab.session.stop()
-                                } else {
-                                    activeTab.session.reload()
-                                }
+                                if (isHome) startEditingUrl()
+                                else if (isLoading) activeTab.session.stop()
+                                else activeTab.session.reload()
                             },
                             modifier = Modifier.size(36.dp)
                         ) {
                             Icon(
                                 if (isLoading && !isHome) Icons.Rounded.Close else Icons.Rounded.Refresh,
-                                if (isLoading) "Durdur" else "Yenile",
+                                if (isLoading) s.stop else s.reload,
                                 tint = colors.onSurface,
                                 modifier = Modifier.size(20.dp)
                             )
@@ -652,7 +682,7 @@ fun WolfBrowserScreen(
                             onClick = { activeSheet = ActiveSheet.MENU },
                             modifier = Modifier.size(36.dp)
                         ) {
-                            Icon(Icons.Rounded.MoreVert, "Menu", tint = colors.onSurface, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Rounded.MoreVert, s.menu, tint = colors.onSurface, modifier = Modifier.size(20.dp))
                         }
                     }
                 }
@@ -669,6 +699,7 @@ fun WolfBrowserScreen(
         ) {
             when (activeSheet) {
                 ActiveSheet.MENU -> QuickMenuSheet(
+                    s = s,
                     activeTab = activeTab,
                     isPrivateMode = isPrivateMode,
                     extensionManager = extensionManager,
@@ -683,7 +714,7 @@ fun WolfBrowserScreen(
                         activeSheet = ActiveSheet.NONE
                     },
                     onHome = {
-                        activeTab.navigate("wolf://home", runtime, trackingProtection)
+                        activeTab.navigate("wolf://home", runtime, trackingProtection, if (isPrivateMode) s.privateTab else s.newTab)
                         activeSheet = ActiveSheet.NONE
                     },
                     onToggleDesktop = {
@@ -696,41 +727,26 @@ fun WolfBrowserScreen(
                         activeSheet = ActiveSheet.EXTENSIONS
                     },
                     onOpenDownloads = { activeSheet = ActiveSheet.DOWNLOADS },
-                    onOpenSettings = { activeSheet = ActiveSheet.SETTINGS }
-                )
-
-                ActiveSheet.SETTINGS -> SettingsSheet(
-                    currentUrl = currentUrl,
-                    themeId = themeId,
-                    searchEngine = searchEngine,
-                    downloadMode = downloadMode,
-                    securePrivateMode = securePrivateMode,
-                    trackingProtection = trackingProtection,
-                    keepAliveDomains = keepAliveDomains,
-                    updateState = updateState,
-                    onSelectTheme = onSelectTheme,
-                    onSelectSearchEngine = onSelectSearchEngine,
-                    onSelectDownloadMode = onSelectDownloadMode,
-                    onToggleSecurePrivate = onToggleSecurePrivate,
-                    onToggleTrackingProtection = onToggleTrackingProtection,
-                    onUpdateKeepAliveDomains = onUpdateKeepAliveDomains,
-                    onOpenExtensions = {
-                        extensionManager.refresh()
-                        activeSheet = ActiveSheet.EXTENSIONS
-                    },
-                    onCheckUpdates = onCheckUpdates,
-                    onDownloadUpdate = onDownloadUpdate,
-                    onInstallUpdate = onInstallUpdate
+                    onOpenSettings = {
+                        activeSheet = ActiveSheet.NONE
+                        onOpenSettings()
+                    }
                 )
 
                 ActiveSheet.EXTENSIONS -> ExtensionsSheet(
+                    s = s,
                     manager = extensionManager,
+                    onOpenFirefoxStore = {
+                        activeSheet = ActiveSheet.NONE
+                        onOpenFirefoxStore()
+                    },
                     onPickLocalXpi = onPickLocalXpi
                 )
 
-                ActiveSheet.DOWNLOADS -> DownloadsSheet(downloadHelper = downloadHelper)
+                ActiveSheet.DOWNLOADS -> DownloadsSheet(s = s, downloadHelper = downloadHelper)
 
                 ActiveSheet.TABS -> TabSwitcherSheet(
+                    s = s,
                     allTabs = allTabs,
                     activeTabId = activeTab.id,
                     isPrivateMode = isPrivateMode,
@@ -758,21 +774,22 @@ fun WolfBrowserScreen(
 
     val popup = extensionManager.activePopup.value
     if (popup != null) {
-        ExtensionPopupSheet(popup = popup, onDismiss = { extensionManager.closePopup() })
+        ExtensionPopupSheet(s = s, popup = popup, onDismiss = { extensionManager.closePopup() })
     }
 
     val installPrompt = extensionManager.pendingInstallPrompt.value
     if (installPrompt != null) {
-        InstallPromptDialog(request = installPrompt)
+        InstallPromptDialog(s = s, request = installPrompt)
     }
 
     val pendingDownload = downloadHelper.pendingPrompt.value
     if (pendingDownload != null) {
-        DownloadChooserDialog(pending = pendingDownload, downloadHelper = downloadHelper)
+        DownloadChooserDialog(s = s, pending = pendingDownload, downloadHelper = downloadHelper)
     }
 
     if (showAppPicker && appMatches.isNotEmpty()) {
         AppLinkPickerDialog(
+            s = s,
             url = currentUrl,
             matches = appMatches,
             onPick = { match ->
@@ -786,6 +803,7 @@ fun WolfBrowserScreen(
 
 @Composable
 private fun TabStripPill(
+    s: WolfStrings,
     tab: BrowserTab,
     selected: Boolean,
     keepAlive: Boolean,
@@ -793,7 +811,14 @@ private fun TabStripPill(
     onClose: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
+    val visuals = LocalWolfVisuals.current
     var verticalDrag by remember { mutableFloatStateOf(0f) }
+
+    val borderTint = when {
+        selected && visuals.isBozkurt -> visuals.goldAccent.copy(alpha = 0.72f)
+        selected -> colors.primary.copy(alpha = 0.78f)
+        else -> Color.Transparent
+    }
 
     Row(
         modifier = Modifier
@@ -804,11 +829,7 @@ private fun TabStripPill(
                 if (selected) colors.primary.copy(alpha = 0.22f)
                 else colors.surfaceVariant.copy(alpha = 0.72f)
             )
-            .border(
-                width = if (selected) 1.dp else 0.dp,
-                color = if (selected) colors.primary.copy(alpha = 0.78f) else Color.Transparent,
-                shape = RoundedCornerShape(13.dp)
-            )
+            .border(width = if (selected) 1.dp else 0.dp, color = borderTint, shape = RoundedCornerShape(13.dp))
             .pointerInput(tab.id) {
                 detectVerticalDragGestures(
                     onDragStart = { verticalDrag = 0f },
@@ -847,7 +868,7 @@ private fun TabStripPill(
             Spacer(Modifier.width(5.dp))
             Icon(
                 imageVector = Icons.Rounded.Close,
-                contentDescription = "Sekmeyi kapat",
+                contentDescription = s.close,
                 tint = colors.onSurfaceVariant,
                 modifier = Modifier
                     .size(14.dp)
@@ -859,7 +880,9 @@ private fun TabStripPill(
 
 @Composable
 private fun WolfHomeView(
+    s: WolfStrings,
     searchEngine: SearchEngine,
+    shortcuts: List<QuickShortcut>,
     clipboardText: String,
     onOpenUrl: (String) -> Unit
 ) {
@@ -867,11 +890,9 @@ private fun WolfHomeView(
     val visuals = LocalWolfVisuals.current
 
     val bgBrush = when {
-        visuals.isPrivate -> Brush.verticalGradient(
-            listOf(Color(0xFF140A24), Color(0xFF0C0714))
-        )
+        visuals.isPrivate -> Brush.verticalGradient(listOf(Color(0xFF140A24), Color(0xFF0C0714)))
         visuals.isBozkurt -> Brush.verticalGradient(
-            listOf(Color(0xFF0F212E), Color(0xFF0A1016), Color(0xFF0A1016))
+            listOf(Color(0xFF0A2438), Color(0xFF071522), Color(0xFF071019))
         )
         visuals.isGlass -> Brush.verticalGradient(
             listOf(colors.background, colors.primary.copy(alpha = 0.08f), colors.background)
@@ -899,16 +920,16 @@ private fun WolfHomeView(
                 Icon(Icons.Rounded.VisibilityOff, null, tint = colors.primary, modifier = Modifier.size(34.dp))
             }
             Spacer(Modifier.height(14.dp))
-            Text("Gizli Mod", color = colors.onBackground, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            Text(s.privateMode, color = colors.onBackground, fontSize = 24.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(6.dp))
-            Text(
-                text = "Bu moddaki sekmeler kapatilinca kaydedilmez ve gecmise eklenmez.",
-                color = colors.onSurfaceVariant,
-                fontSize = 12.sp
-            )
+            Text(s.privateSubtitle, color = colors.onSurfaceVariant, fontSize = 12.sp)
         } else {
             if (visuals.isBozkurt) {
-                BozkurtEmblem(primary = colors.primary, silver = Color(0xFFBFD3E2))
+                BozkurtEmblem(
+                    primary = colors.primary,
+                    gold = visuals.goldAccent,
+                    silver = Color(0xFFC7D9E8)
+                )
             } else {
                 Box(
                     modifier = Modifier
@@ -923,8 +944,22 @@ private fun WolfHomeView(
             }
             Spacer(Modifier.height(14.dp))
             Text("Wolf Browser", color = colors.onBackground, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            if (visuals.isBozkurt) {
+                Spacer(Modifier.height(4.dp))
+                Box(
+                    modifier = Modifier
+                        .width(64.dp)
+                        .height(2.dp)
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(Color.Transparent, visuals.goldAccent, Color.Transparent)
+                            )
+                        )
+                )
+                Spacer(Modifier.height(6.dp))
+            }
             Text(
-                text = "${searchEngine.label} ile hizli arama • Surum ${BuildConfig.VERSION_NAME}",
+                text = "${searchEngine.label} ${s.quickSearchHint} • ${s.versionPrefix} ${BuildConfig.VERSION_NAME}",
                 color = colors.onSurfaceVariant,
                 fontSize = 12.sp
             )
@@ -932,34 +967,39 @@ private fun WolfHomeView(
 
         Spacer(Modifier.height(26.dp))
 
-        Row(
+        LazyRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+            contentPadding = PaddingValues(horizontal = 4.dp)
         ) {
-            defaultQuickSites.forEach { site ->
+            items(shortcuts) { site ->
+                val accent = Color(site.accentHex)
                 Surface(
                     modifier = Modifier
-                        .weight(1f)
+                        .width(74.dp)
                         .clickable { onOpenUrl(site.url) },
                     shape = RoundedCornerShape(18.dp),
                     color = colors.surface,
-                    border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.35f))
+                    border = BorderStroke(
+                        1.dp,
+                        if (visuals.isBozkurt) visuals.goldAccent.copy(alpha = 0.30f) else colors.outline.copy(alpha = 0.35f)
+                    )
                 ) {
                     Column(
-                        modifier = Modifier.padding(vertical = 14.dp, horizontal = 6.dp),
+                        modifier = Modifier.padding(vertical = 13.dp, horizontal = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Box(
                             modifier = Modifier
                                 .size(34.dp)
                                 .clip(CircleShape)
-                                .background(site.accent.copy(alpha = 0.18f)),
+                                .background(accent.copy(alpha = 0.18f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(site.label.first().toString(), color = site.accent, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            Text(site.label.first().uppercase(), color = accent, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                         }
                         Spacer(Modifier.height(8.dp))
-                        Text(site.label, color = colors.onSurface, fontSize = 12.sp, maxLines = 1)
+                        Text(site.label, color = colors.onSurface, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -980,7 +1020,7 @@ private fun WolfHomeView(
                     Icon(Icons.Rounded.ContentPaste, null, tint = colors.primary, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = extractHostLabel(clipboardText),
+                        text = extractHostLabel(clipboardText, s.addressPlaceholder),
                         color = colors.onSurface,
                         fontSize = 12.sp,
                         maxLines = 1,
@@ -994,83 +1034,102 @@ private fun WolfHomeView(
 }
 
 @Composable
-private fun BozkurtEmblem(primary: Color, silver: Color) {
+private fun BozkurtEmblem(primary: Color, gold: Color, silver: Color) {
     Box(
         modifier = Modifier
-            .size(88.dp)
+            .size(116.dp)
             .clip(CircleShape)
             .background(
-                Brush.radialGradient(listOf(primary.copy(alpha = 0.22f), Color(0xFF0E1B25)))
+                Brush.radialGradient(listOf(primary.copy(alpha = 0.25f), Color(0xFF0A2033), Color(0xFF071019)))
             ),
         contentAlignment = Alignment.Center
     ) {
-        Canvas(modifier = Modifier.size(72.dp)) {
+        Canvas(modifier = Modifier.size(104.dp)) {
             val w = size.width
             val h = size.height
-            drawCircle(
-                color = primary.copy(alpha = 0.5f),
-                radius = w * 0.47f,
-                style = Stroke(width = 2.5f)
-            )
+            val cx = w / 2f
+            val cy = h / 2f
 
-            // Minimalist Bozkurt bas silueti
+            // Dis altin cember ve ic Gokturk turkuaz cember
+            drawCircle(color = gold.copy(alpha = 0.82f), radius = w * 0.47f, style = Stroke(width = 2.6f))
+            drawCircle(color = primary.copy(alpha = 0.52f), radius = w * 0.41f, style = Stroke(width = 1.6f))
+
+            // Dort yonde kucuk altin tamga isaretleri
+            for (angleDeg in listOf(0, 90, 180, 270)) {
+                val rad = angleDeg * PI / 180.0
+                val x = cx + (w * 0.44f) * cos(rad).toFloat()
+                val y = cy + (h * 0.44f) * sin(rad).toFloat()
+                drawCircle(color = gold, radius = 3.2f, center = Offset(x, y))
+            }
+
+            // Ust kisimda hilal ve yildiz
+            val crescentCenter = Offset(cx - w * 0.01f, h * 0.23f)
+            drawCircle(color = gold, radius = w * 0.075f, center = crescentCenter)
+            drawCircle(color = Color(0xFF091B2C), radius = w * 0.062f, center = Offset(crescentCenter.x + w * 0.022f, crescentCenter.y))
+
+            val starCenter = Offset(cx + w * 0.075f, h * 0.22f)
+            val starPath = Path()
+            val outerR = w * 0.036f
+            val innerR = w * 0.015f
+            for (i in 0 until 10) {
+                val r = if (i % 2 == 0) outerR else innerR
+                val a = (i * 36.0 - 90.0) * PI / 180.0
+                val sx = starCenter.x + r * cos(a).toFloat()
+                val sy = starCenter.y + r * sin(a).toFloat()
+                if (i == 0) starPath.moveTo(sx, sy) else starPath.lineTo(sx, sy)
+            }
+            starPath.close()
+            drawPath(starPath, color = gold)
+
+            // Keskin hatli Bozkurt bas silueti
             val head = Path().apply {
-                moveTo(w * 0.22f, h * 0.22f)
-                lineTo(w * 0.39f, h * 0.38f)
-                lineTo(w * 0.50f, h * 0.31f)
-                lineTo(w * 0.61f, h * 0.38f)
-                lineTo(w * 0.78f, h * 0.22f)
-                lineTo(w * 0.74f, h * 0.58f)
-                lineTo(w * 0.50f, h * 0.84f)
-                lineTo(w * 0.26f, h * 0.58f)
+                moveTo(w * 0.24f, h * 0.34f)
+                lineTo(w * 0.40f, h * 0.47f)
+                lineTo(w * 0.50f, h * 0.40f)
+                lineTo(w * 0.60f, h * 0.47f)
+                lineTo(w * 0.76f, h * 0.34f)
+                lineTo(w * 0.74f, h * 0.63f)
+                lineTo(w * 0.61f, h * 0.74f)
+                lineTo(w * 0.50f, h * 0.85f)
+                lineTo(w * 0.39f, h * 0.74f)
+                lineTo(w * 0.26f, h * 0.63f)
                 close()
             }
-            drawPath(head, color = primary.copy(alpha = 0.92f))
+            drawPath(head, color = primary.copy(alpha = 0.94f))
+            drawPath(head, color = silver.copy(alpha = 0.35f), style = Stroke(width = 1.4f))
 
             val brow = Path().apply {
-                moveTo(w * 0.50f, h * 0.31f)
-                lineTo(w * 0.39f, h * 0.38f)
-                lineTo(w * 0.50f, h * 0.47f)
-                lineTo(w * 0.61f, h * 0.38f)
+                moveTo(w * 0.50f, h * 0.40f)
+                lineTo(w * 0.40f, h * 0.47f)
+                lineTo(w * 0.50f, h * 0.56f)
+                lineTo(w * 0.60f, h * 0.47f)
                 close()
             }
-            drawPath(brow, color = silver.copy(alpha = 0.42f))
+            drawPath(brow, color = silver.copy(alpha = 0.45f))
 
             val leftEye = Path().apply {
-                moveTo(w * 0.32f, h * 0.47f)
-                lineTo(w * 0.45f, h * 0.54f)
-                lineTo(w * 0.34f, h * 0.58f)
+                moveTo(w * 0.33f, h * 0.54f)
+                lineTo(w * 0.45f, h * 0.60f)
+                lineTo(w * 0.35f, h * 0.64f)
                 close()
             }
             val rightEye = Path().apply {
-                moveTo(w * 0.68f, h * 0.47f)
-                lineTo(w * 0.55f, h * 0.54f)
-                lineTo(w * 0.66f, h * 0.58f)
+                moveTo(w * 0.67f, h * 0.54f)
+                lineTo(w * 0.55f, h * 0.60f)
+                lineTo(w * 0.65f, h * 0.64f)
                 close()
             }
-            drawPath(leftEye, color = Color(0xFF0A1016))
-            drawPath(rightEye, color = Color(0xFF0A1016))
+            drawPath(leftEye, color = Color(0xFF071019))
+            drawPath(rightEye, color = Color(0xFF071019))
 
             val nose = Path().apply {
-                moveTo(w * 0.43f, h * 0.66f)
-                lineTo(w * 0.50f, h * 0.75f)
-                lineTo(w * 0.57f, h * 0.66f)
-                lineTo(w * 0.50f, h * 0.685f)
+                moveTo(w * 0.43f, h * 0.70f)
+                lineTo(w * 0.50f, h * 0.78f)
+                lineTo(w * 0.57f, h * 0.70f)
+                lineTo(w * 0.50f, h * 0.725f)
                 close()
             }
             drawPath(nose, color = silver)
-
-            // Alin uzerinde kucuk hilal cizgisi
-            drawCircle(
-                color = silver.copy(alpha = 0.95f),
-                radius = w * 0.048f,
-                center = Offset(w * 0.50f, h * 0.21f)
-            )
-            drawCircle(
-                color = Color(0xFF0F212E),
-                radius = w * 0.039f,
-                center = Offset(w * 0.525f, h * 0.20f)
-            )
         }
     }
 }

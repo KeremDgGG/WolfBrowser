@@ -14,15 +14,21 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.FileProvider
 import com.wolfbrowser.app.data.DownloadMode
+import com.wolfbrowser.app.data.WolfStrings
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.mozilla.geckoview.WebResponse
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.URLDecoder
 import java.util.UUID
 
@@ -50,7 +56,10 @@ data class PendingDownload(
     val contentLength: Long
 )
 
-class DownloadHelper(private val context: Context) {
+class DownloadHelper(
+    private val context: Context,
+    private val stringsProvider: () -> WolfStrings
+) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val entries = mutableStateListOf<DownloadEntry>()
     val pendingPrompt = mutableStateOf<PendingDownload?>(null)
@@ -66,7 +75,12 @@ class DownloadHelper(private val context: Context) {
             DownloadMode.ASK -> pendingPrompt.value = pending
             DownloadMode.INTERNAL -> startInternalDownload(pending)
             DownloadMode.ONEDM -> {
-                if (!openInExternalManager(pending, listOf("idm.internet.download.manager.plus", "idm.internet.download.manager", "idm.internet.download.manager.adm.lite"), "1DM")) {
+                if (!openInExternalManager(
+                        pending,
+                        listOf("idm.internet.download.manager.plus", "idm.internet.download.manager", "idm.internet.download.manager.adm.lite"),
+                        "1DM"
+                    )
+                ) {
                     pendingPrompt.value = pending
                 }
             }
@@ -86,6 +100,7 @@ class DownloadHelper(private val context: Context) {
     }
 
     fun startInternalDownload(pending: PendingDownload) {
+        val s = stringsProvider()
         pendingPrompt.value = null
         val entry = DownloadEntry(
             fileName = pending.fileName,
@@ -94,12 +109,12 @@ class DownloadHelper(private val context: Context) {
             totalBytes = pending.contentLength
         )
         entries.add(0, entry)
-        statusBanner.value = "Indirme basladi: ${pending.fileName}"
+        statusBanner.value = "${s.downloadStarted}: ${pending.fileName}"
 
         entry.job = scope.launch {
             var targetUri: Uri? = null
             try {
-                val input = pending.response.body ?: error("Dosya akisi bos dondu")
+                val input = pending.response.body ?: error(s.downloadFailed)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     val values = ContentValues().apply {
                         put(MediaStore.Downloads.DISPLAY_NAME, pending.fileName)
@@ -109,11 +124,11 @@ class DownloadHelper(private val context: Context) {
                     }
                     val resolver = context.contentResolver
                     val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                        ?: error("Indirilenler klasorune yazilamadi")
+                        ?: error(s.downloadFailed)
                     targetUri = uri
                     resolver.openOutputStream(uri)?.use { out ->
                         copyStream(input, out, entry)
-                    } ?: error("Cikis akisi acilamadi")
+                    } ?: error(s.downloadFailed)
                     val doneValues = ContentValues().apply {
                         put(MediaStore.Downloads.IS_PENDING, 0)
                     }
@@ -132,16 +147,16 @@ class DownloadHelper(private val context: Context) {
                 withContext(Dispatchers.Main) {
                     entry.savedUri = targetUri
                     entry.status.value = DownloadStatus.COMPLETED
-                    statusBanner.value = "Tamamlandi: ${entry.fileName}"
+                    statusBanner.value = "${stringsProvider().downloadCompleted}: ${entry.fileName}"
                 }
-            } catch (_: kotlinx.coroutines.CancellationException) {
+            } catch (_: CancellationException) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && targetUri != null) {
                     runCatching { context.contentResolver.delete(targetUri, null, null) }
                 }
                 runCatching { pending.response.body?.close() }
                 withContext(Dispatchers.Main) {
                     entry.status.value = DownloadStatus.CANCELED
-                    entry.message.value = "Iptal edildi"
+                    entry.message.value = stringsProvider().downloadCanceled
                 }
             } catch (err: Exception) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && targetUri != null) {
@@ -149,26 +164,21 @@ class DownloadHelper(private val context: Context) {
                 }
                 runCatching { pending.response.body?.close() }
                 withContext(Dispatchers.Main) {
+                    val fallback = stringsProvider().downloadFailed
                     entry.status.value = DownloadStatus.FAILED
-                    entry.message.value = err.localizedMessage ?: "Indirme hatasi"
-                    statusBanner.value = "Hata: ${entry.fileName}"
+                    entry.message.value = err.localizedMessage ?: fallback
+                    statusBanner.value = "$fallback: ${entry.fileName}"
                 }
             }
         }
     }
 
-    private suspend fun copyStream(
-        input: java.io.InputStream,
-        output: java.io.OutputStream,
-        entry: DownloadEntry
-    ) {
+    private suspend fun copyStream(input: InputStream, output: OutputStream, entry: DownloadEntry) {
         val buffer = ByteArray(32 * 1024)
         var total = 0L
         var lastEmit = 0L
         while (true) {
-            kotlinx.coroutines.currentCoroutineContext().let { ctx ->
-                if (!ctx[Job]!!.isActive) throw kotlinx.coroutines.CancellationException()
-            }
+            if (!currentCoroutineContext().isActive) throw CancellationException()
             val read = input.read(buffer)
             if (read == -1) break
             output.write(buffer, 0, read)
@@ -193,16 +203,19 @@ class DownloadHelper(private val context: Context) {
                 setDataAndType(uri, entry.mimeType.ifBlank { "*/*" })
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(Intent.createChooser(intent, "Dosyayi Ac").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            context.startActivity(
+                Intent.createChooser(intent, stringsProvider().open).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
             true
         }.getOrDefault(false)
     }
 
     fun openInExternalManager(pending: PendingDownload, packages: List<String>, label: String): Boolean {
+        val s = stringsProvider()
         val pm = context.packageManager
         val found = packages.firstOrNull { pkg -> isInstalled(pm, pkg) }
         if (found == null) {
-            statusBanner.value = "$label bulunamadi"
+            statusBanner.value = "$label ${s.downloadNotFound}"
             return false
         }
         pendingPrompt.value = null
@@ -222,15 +235,16 @@ class DownloadHelper(private val context: Context) {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
-            statusBanner.value = "$label uygulamasina aktarildi"
+            statusBanner.value = "$label ${s.downloadSentTo}"
             true
         }.getOrElse {
-            statusBanner.value = "$label acilamadi"
+            statusBanner.value = "$label: ${s.downloadOpenError}"
             false
         }
     }
 
     fun openSystemChooser(pending: PendingDownload) {
+        val s = stringsProvider()
         pendingPrompt.value = null
         scope.launch { runCatching { pending.response.body?.close() } }
         runCatching {
@@ -245,12 +259,12 @@ class DownloadHelper(private val context: Context) {
                 putExtra("extra_headers", headers)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            val chooser = Intent.createChooser(intent, "Indirme Yoneticisi Sec").apply {
+            val chooser = Intent.createChooser(intent, s.downloadChooserTitle).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(chooser)
         }.onFailure {
-            statusBanner.value = "Harici uygulama acilamadi"
+            statusBanner.value = s.downloadOpenError
         }
     }
 
@@ -293,7 +307,7 @@ class DownloadHelper(private val context: Context) {
             URLDecoder.decode(path, "UTF-8")
         }.getOrDefault("")
         val cleaned = rawName.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_")
-        return cleaned.ifBlank { "indirme_${System.currentTimeMillis()}" }
+        return cleaned.ifBlank { "wolf_download_${System.currentTimeMillis()}" }
     }
 
     private fun guessMimeType(response: WebResponse, fileName: String): String {

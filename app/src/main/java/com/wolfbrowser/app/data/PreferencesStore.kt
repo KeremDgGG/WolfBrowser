@@ -22,18 +22,32 @@ enum class SearchEngine(
     }
 }
 
-enum class DownloadMode(val id: String, val label: String) {
-    ASK("ask", "Her Zaman Sor"),
-    INTERNAL("internal", "Dahili"),
-    ONEDM("1dm", "1DM"),
-    ADM("adm", "ADM"),
-    SYSTEM("system", "Sistem Secici");
+enum class DownloadMode(val id: String) {
+    ASK("ask"),
+    INTERNAL("internal"),
+    ONEDM("1dm"),
+    ADM("adm"),
+    SYSTEM("system");
+
+    fun label(s: WolfStrings): String = when (this) {
+        ASK -> s.downloadModeAsk
+        INTERNAL -> s.downloadModeInternal
+        ONEDM -> "1DM"
+        ADM -> "ADM"
+        SYSTEM -> s.downloadModeSystem
+    }
 
     companion object {
         fun fromId(id: String?): DownloadMode =
             entries.firstOrNull { it.id == id } ?: ASK
     }
 }
+
+data class QuickShortcut(
+    val label: String,
+    val url: String,
+    val accentHex: Long = 0xFF1DBFE0
+)
 
 data class SavedTabState(
     val url: String,
@@ -46,12 +60,24 @@ data class SavedTabsPayload(
     val activeIndex: Int
 )
 
+val DefaultShortcuts = listOf(
+    QuickShortcut("Google", "https://www.google.com", 0xFF4285F4),
+    QuickShortcut("YouTube", "https://m.youtube.com", 0xFFFF3B30),
+    QuickShortcut("Pixiv", "https://www.pixiv.net", 0xFF0096FA),
+    QuickShortcut("GitHub", "https://github.com", 0xFF8B949E),
+    QuickShortcut("Reddit", "https://www.reddit.com", 0xFFFF6A00)
+)
+
 class PreferencesStore(context: Context) {
     private val prefs = context.getSharedPreferences("wolf_prefs", Context.MODE_PRIVATE)
 
     var themeId: String
         get() = prefs.getString("theme_id", "bozkurt") ?: "bozkurt"
         set(value) { prefs.edit().putString("theme_id", value).apply() }
+
+    var language: AppLanguage
+        get() = AppLanguage.fromId(prefs.getString("app_language", AppLanguage.SYSTEM.id))
+        set(value) { prefs.edit().putString("app_language", value.id).apply() }
 
     var searchEngine: SearchEngine
         get() = SearchEngine.fromId(prefs.getString("search_engine", SearchEngine.GOOGLE.id))
@@ -69,12 +95,67 @@ class PreferencesStore(context: Context) {
         get() = prefs.getBoolean("tracking_protection", true)
         set(value) { prefs.edit().putBoolean("tracking_protection", value).apply() }
 
+    var defaultDesktopMode: Boolean
+        get() = prefs.getBoolean("default_desktop_mode", false)
+        set(value) { prefs.edit().putBoolean("default_desktop_mode", value).apply() }
+
+    var javascriptEnabled: Boolean
+        get() = prefs.getBoolean("javascript_enabled", true)
+        set(value) { prefs.edit().putBoolean("javascript_enabled", value).apply() }
+
+    var fontSizePercent: Int
+        get() = prefs.getInt("font_size_percent", 100).coerceIn(75, 150)
+        set(value) { prefs.edit().putInt("font_size_percent", value.coerceIn(75, 150)).apply() }
+
+    var showAppLinkIcon: Boolean
+        get() = prefs.getBoolean("show_app_link_icon", true)
+        set(value) { prefs.edit().putBoolean("show_app_link_icon", value).apply() }
+
     var keepAliveDomains: Set<String>
         get() = prefs.getStringSet("keep_alive_domains", emptySet())?.toSet().orEmpty()
         set(value) {
             val cleaned = value.map { normalizeDomain(it) }.filter { it.isNotBlank() }.toSet()
             prefs.edit().putStringSet("keep_alive_domains", cleaned).apply()
         }
+
+    fun saveShortcuts(items: List<QuickShortcut>) {
+        val arr = JSONArray()
+        items.forEach {
+            arr.put(
+                JSONObject().apply {
+                    put("label", it.label)
+                    put("url", it.url)
+                    put("accent", it.accentHex)
+                }
+            )
+        }
+        prefs.edit().putString("quick_shortcuts_json", arr.toString()).apply()
+    }
+
+    fun loadShortcuts(): List<QuickShortcut> {
+        val raw = prefs.getString("quick_shortcuts_json", null) ?: return DefaultShortcuts
+        return runCatching {
+            val arr = JSONArray(raw)
+            val list = mutableListOf<QuickShortcut>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val label = obj.optString("label").trim()
+                val url = obj.optString("url").trim()
+                if (label.isNotEmpty() && url.isNotEmpty()) {
+                    list.add(QuickShortcut(label, url, obj.optLong("accent", 0xFF1DBFE0)))
+                }
+            }
+            if (list.isEmpty()) DefaultShortcuts else list
+        }.getOrDefault(DefaultShortcuts)
+    }
+
+    fun resetSettings() {
+        val savedTabs = prefs.getString("saved_tabs_json", null)
+        prefs.edit().clear().apply()
+        if (savedTabs != null) {
+            prefs.edit().putString("saved_tabs_json", savedTabs).apply()
+        }
+    }
 
     fun saveNormalTabs(tabs: List<SavedTabState>, activeIndex: Int) {
         val arr = JSONArray()
@@ -134,8 +215,8 @@ fun normalizeAddressInput(raw: String, engine: SearchEngine): String {
     }
 }
 
-fun extractHostLabel(url: String): String {
-    if (url == "wolf://home") return "Ara veya site adresi yaz"
+fun extractHostLabel(url: String, placeholder: String = "Ara veya site adresi yaz"): String {
+    if (url == "wolf://home") return placeholder
     return runCatching {
         val uri = Uri.parse(url)
         val host = uri.host?.removePrefix("www.")
