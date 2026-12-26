@@ -12,3 +12,7 @@
 -keep interface org.mozilla.geckoview.WebExtensionController$PromptDelegate { *; }
 -keep class org.mozilla.geckoview.AllowOrDeny { *; }
 -keep class org.mozilla.geckoview.GeckoView { *; }
+# WolfBrowser GeckoSession PromptDelegate & ContentDelegate R8 safety
+-keep class org.mozilla.geckoview.GeckoSession$PromptDelegate { *; }
+-keep class org.mozilla.geckoview.GeckoSession$PromptDelegate$** { *; }
+-keep class org.mozilla.geckoview.GeckoSession$ContentDelegate { *; }

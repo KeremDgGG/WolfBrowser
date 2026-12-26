@@ -1,6 +1,19 @@
 package com.wolfbrowser.app.ui
 
+import android.content.Context
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
+import android.util.Log
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -21,6 +34,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -28,6 +42,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -41,6 +56,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Download
@@ -53,7 +69,12 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -63,6 +84,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -79,11 +101,15 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -99,6 +125,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.wolfbrowser.app.BuildConfig
 import com.wolfbrowser.app.browser.AppLinkResolver
 import com.wolfbrowser.app.browser.BrowserTab
+import com.wolfbrowser.app.browser.FlatChoiceOption
+import com.wolfbrowser.app.browser.WebPromptRequest
 import com.wolfbrowser.app.browser.DownloadHelper
 import com.wolfbrowser.app.browser.DownloadStatus
 import com.wolfbrowser.app.browser.ExtensionManager
@@ -141,6 +169,7 @@ fun WolfBrowserScreen(
     downloadHelper: DownloadHelper,
     updateState: UpdateState,
     openExtensionsTrigger: Int = 0,
+    isSettingsOpen: Boolean = false,
     onTogglePrivateMode: (Boolean) -> Unit,
     onSelectTab: (String) -> Unit,
     onNewTab: (Boolean) -> Unit,
@@ -158,12 +187,13 @@ fun WolfBrowserScreen(
     val clipboard = LocalClipboardManager.current
 
     var editingUrl by remember { mutableStateOf(false) }
-    var urlDraft by remember { mutableStateOf(TextFieldValue("")) }
+    var urlDraftText by remember { mutableStateOf("") }
+    var urlEditRef by remember { mutableStateOf<EditText?>(null) }
     var activeSheet by remember { mutableStateOf(ActiveSheet.NONE) }
     var appMatches by remember { mutableStateOf<List<ExternalAppMatch>>(emptyList()) }
     var showAppPicker by remember { mutableStateOf(false) }
+    var geckoPoolRef by remember { mutableStateOf<GeckoTabPool?>(null) }
 
-    val urlFocus = remember { FocusRequester() }
     val tabListState = rememberLazyListState()
 
     val currentUrl = activeTab.url.value
@@ -200,20 +230,39 @@ fun WolfBrowserScreen(
         }
     }
 
-    LaunchedEffect(editingUrl) {
-        if (editingUrl) {
-            urlFocus.requestFocus()
-            delay(30)
-            if (!isHome && urlDraft.text.isNotEmpty()) {
-                urlDraft = urlDraft.copy(selection = TextRange(0, urlDraft.text.length))
+    DisposableEffect(context, activeTab.id, isHome) {
+        val lifecycle = (context as? LifecycleOwner)?.lifecycle
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && !isSettingsOpen) {
+                geckoPoolRef?.refreshActive(activeTab, !isHome || activeTab.openedByGecko, runtime, trackingProtection)
             }
-            keyboard?.show()
+        }
+        lifecycle?.addObserver(observer)
+        onDispose { lifecycle?.removeObserver(observer) }
+    }
+
+    LaunchedEffect(isSettingsOpen) {
+        if (isSettingsOpen) {
+            editingUrl = false
+            focusManager.clearFocus()
+            keyboard?.hide()
+        } else {
+            geckoPoolRef?.refreshActive(activeTab, !isHome || activeTab.openedByGecko, runtime, trackingProtection)
+        }
+    }
+
+    LaunchedEffect(editingUrl) {
+        if (!editingUrl) {
+            urlEditRef?.let { et ->
+                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.hideSoftInputFromWindow(et.windowToken, 0)
+            }
+            keyboard?.hide()
         }
     }
 
     val startEditingUrl: () -> Unit = {
-        val seed = if (isHome) "" else currentUrl
-        urlDraft = TextFieldValue(text = seed, selection = TextRange(0, seed.length))
+        urlDraftText = if (isHome) "" else currentUrl
         editingUrl = true
     }
 
@@ -225,11 +274,16 @@ fun WolfBrowserScreen(
         activeTab.navigate(dest, runtime, trackingProtection, if (isPrivateMode) s.privateTab else s.newTab)
     }
 
-    BackHandler {
+    BackHandler(enabled = !isSettingsOpen) {
         when {
             editingUrl -> {
                 editingUrl = false
                 focusManager.clearFocus()
+                keyboard?.hide()
+            }
+            activeTab.pendingPrompt.value != null -> {
+                activeTab.pendingPrompt.value?.dismiss()
+                activeTab.pendingPrompt.value = null
             }
             extensionManager.activePopup.value != null -> extensionManager.closePopup()
             activeSheet != ActiveSheet.NONE -> activeSheet = ActiveSheet.NONE
@@ -259,56 +313,27 @@ fun WolfBrowserScreen(
                 .statusBarsPadding()
         ) {
             val showGecko = !isHome || activeTab.openedByGecko
-            if (showGecko) {
-                key(activeTab.id) {
-                    AndroidView(
-                        modifier = Modifier.fillMaxSize(),
-                        factory = { ctx ->
-                            GeckoView(ctx).apply {
-                                applyTextureViewBackend(this)
-                                if (!isHome) activeTab.ensureOpened(runtime, trackingProtection)
-                                bindSessionSafely(this, activeTab.session)
-                                val ready = (!isHome || activeTab.openedByGecko) && activeTab.session.isOpen
-                                tag = ready
-                                if (ready) {
-                                    activeTab.session.setActive(true)
-                                    post {
-                                        if (session === activeTab.session && activeTab.session.isOpen) {
-                                            activeTab.session.setActive(true)
-                                            requestLayout()
-                                            invalidate()
-                                        }
-                                    }
-                                }
-                            }
-                        },
-                        update = { view ->
-                            if (!isHome) activeTab.ensureOpened(runtime, trackingProtection)
-                            val justAttached = view.session !== activeTab.session
-                            if (justAttached) {
-                                bindSessionSafely(view, activeTab.session)
-                            }
-                            val shouldActivate = (!isHome || activeTab.openedByGecko) && activeTab.session.isOpen
-                            if (shouldActivate && (justAttached || view.tag != true)) {
-                                view.tag = true
-                                activeTab.session.setActive(true)
-                                view.post {
-                                    if (view.session === activeTab.session && activeTab.session.isOpen) {
-                                        activeTab.session.setActive(true)
-                                        view.requestLayout()
-                                        view.invalidate()
-                                    }
-                                }
-                            } else if (!shouldActivate) {
-                                view.tag = false
-                            }
-                        },
-                        onRelease = { view ->
-                            releaseSessionSafely(view)
-                        }
-                    )
+            val tabSnapshot = allTabs.toList()
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    FrameLayout(ctx).also { container ->
+                        val pool = GeckoTabPool(container)
+                        container.tag = pool
+                        geckoPoolRef = pool
+                        pool.sync(tabSnapshot, activeTab, showGecko, editingUrl, runtime, trackingProtection)
+                    }
+                },
+                update = { container ->
+                    val pool = container.tag as? GeckoTabPool ?: return@AndroidView
+                    geckoPoolRef = pool
+                    pool.sync(tabSnapshot, activeTab, showGecko, editingUrl, runtime, trackingProtection)
+                },
+                onRelease = { container ->
+                    (container.tag as? GeckoTabPool)?.releaseAll()
+                    geckoPoolRef = null
                 }
-            }
+            )
 
             androidx.compose.animation.AnimatedVisibility(
                 visible = isHome,
@@ -546,48 +571,122 @@ fun WolfBrowserScreen(
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, s.back, tint = colors.onSurface, modifier = Modifier.size(20.dp))
                         }
 
+                        val textColorArgb = colors.onSurface.toArgb()
+                        val highlightArgb = colors.primary.copy(alpha = 0.35f).toArgb()
+                        val hintColorArgb = colors.onSurfaceVariant.toArgb()
+
                         Row(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(44.dp)
-                                .clip(RoundedCornerShape(22.dp))
-                                .background(colors.surfaceVariant)
+                                .background(colors.surfaceVariant, RoundedCornerShape(22.dp))
                                 .border(1.5.dp, colors.primary, RoundedCornerShape(22.dp))
-                                .padding(horizontal = 14.dp),
+                                .padding(start = 14.dp, end = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            BasicTextField(
-                                value = urlDraft,
-                                onValueChange = { urlDraft = it },
-                                singleLine = true,
-                                textStyle = TextStyle(color = colors.onSurface, fontSize = 14.sp),
-                                cursorBrush = SolidColor(colors.primary),
-                                keyboardOptions = KeyboardOptions(
-                                    capitalization = KeyboardCapitalization.None,
-                                    autoCorrectEnabled = false,
-                                    keyboardType = KeyboardType.Uri,
-                                    imeAction = ImeAction.Go
-                                ),
-                                keyboardActions = KeyboardActions(onGo = { submitUrl(urlDraft.text) }),
+                            AndroidView(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .padding(end = 8.dp)
-                                    .focusRequester(urlFocus)
+                                    .height(44.dp),
+                                factory = { ctx ->
+                                    EditText(ctx).apply {
+                                        layoutParams = ViewGroup.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ViewGroup.LayoutParams.MATCH_PARENT
+                                        )
+                                        background = null
+                                        setPadding(0, 0, 0, 0)
+                                        gravity = Gravity.CENTER_VERTICAL
+                                        isSingleLine = true
+                                        maxLines = 1
+                                        setHorizontallyScrolling(true)
+                                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                                        setTextColor(textColorArgb)
+                                        setHintTextColor(hintColorArgb)
+                                        hint = s.addressPlaceholder
+                                        highlightColor = highlightArgb
+                                        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+                                        imeOptions = EditorInfo.IME_ACTION_GO or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                                        setText(urlDraftText)
+                                        tag = false
+                                        addTextChangedListener(object : TextWatcher {
+                                            override fun beforeTextChanged(cs: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                                            override fun onTextChanged(cs: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                                            override fun afterTextChanged(ed: Editable?) {
+                                                if (tag == true) return
+                                                val v = ed?.toString().orEmpty()
+                                                if (v != urlDraftText) {
+                                                    urlDraftText = v
+                                                }
+                                            }
+                                        })
+                                        setOnEditorActionListener { _, actionId, event ->
+                                            val isGo = actionId == EditorInfo.IME_ACTION_GO ||
+                                                actionId == EditorInfo.IME_ACTION_DONE ||
+                                                actionId == EditorInfo.IME_ACTION_SEARCH ||
+                                                (event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
+                                            if (isGo) {
+                                                submitUrl(text?.toString().orEmpty())
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        }
+                                        urlEditRef = this
+                                        post {
+                                            requestFocus()
+                                            if (!isHome && text?.isNotEmpty() == true) {
+                                                selectAll()
+                                            }
+                                            val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                                            imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+                                        }
+                                    }
+                                },
+                                update = { view ->
+                                    urlEditRef = view
+                                    view.setTextColor(textColorArgb)
+                                    view.highlightColor = highlightArgb
+                                    if (view.text?.toString().orEmpty() != urlDraftText) {
+                                        view.tag = true
+                                        view.setText(urlDraftText)
+                                        view.setSelection(urlDraftText.length)
+                                        view.tag = false
+                                    }
+                                },
+                                onRelease = { view ->
+                                    if (urlEditRef === view) urlEditRef = null
+                                    val imm = view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                                    imm?.hideSoftInputFromWindow(view.windowToken, 0)
+                                    view.clearFocus()
+                                }
                             )
-                            if (urlDraft.text.isNotEmpty()) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = s.clear,
-                                    tint = colors.onSurfaceVariant,
-                                    modifier = Modifier
-                                        .size(18.dp)
-                                        .clickable { urlDraft = TextFieldValue("") }
-                                )
+                            if (urlDraftText.isNotEmpty()) {
+                                Spacer(Modifier.width(6.dp))
+                                IconButton(
+                                    onClick = {
+                                        urlDraftText = ""
+                                        urlEditRef?.let { et ->
+                                            et.tag = true
+                                            et.setText("")
+                                            et.tag = false
+                                            et.requestFocus()
+                                        }
+                                    },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = s.clear,
+                                        tint = colors.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
 
                         IconButton(
-                            onClick = { submitUrl(urlDraft.text) },
+                            onClick = { submitUrl(urlEditRef?.text?.toString() ?: urlDraftText) },
                             modifier = Modifier.size(38.dp)
                         ) {
                             Icon(Icons.AutoMirrored.Rounded.ArrowForward, s.open, tint = colors.primary, modifier = Modifier.size(21.dp))
@@ -823,6 +922,19 @@ fun WolfBrowserScreen(
     val installPrompt = extensionManager.pendingInstallPrompt.value
     if (installPrompt != null) {
         InstallPromptDialog(s = s, request = installPrompt)
+    }
+
+    val webPrompt = activeTab.pendingPrompt.value
+    if (webPrompt != null && !isSettingsOpen) {
+        WebPromptOverlay(
+            s = s,
+            request = webPrompt,
+            onDone = {
+                if (activeTab.pendingPrompt.value === webPrompt) {
+                    activeTab.pendingPrompt.value = null
+                }
+            }
+        )
     }
 
     val pendingDownload = downloadHelper.pendingPrompt.value
@@ -1177,34 +1289,357 @@ private fun BozkurtEmblem(primary: Color, gold: Color, silver: Color) {
     }
 }
 
-private val attachedGeckoViews = WeakHashMap<GeckoSession, GeckoView>()
+internal fun applyTextureViewBackend(view: GeckoView): Boolean = runCatching {
+    val backend = view.javaClass.getField("BACKEND_TEXTURE_VIEW").getInt(null)
+    view.javaClass.getMethod("setViewBackend", Int::class.javaPrimitiveType).invoke(view, backend)
+    true
+}.onFailure { err ->
+    Log.e("WolfTab", "setViewBackend(TEXTURE_VIEW) hatasi: ${err.message}")
+}.getOrDefault(false)
 
-internal fun applyTextureViewBackend(view: GeckoView) {
-    runCatching {
-        val backend = view.javaClass.getField("BACKEND_TEXTURE_VIEW").getInt(null)
-        view.javaClass.getMethod("setViewBackend", Int::class.javaPrimitiveType).invoke(view, backend)
-    }
-}
+private class GeckoTabPool(val container: FrameLayout) {
+    private val views = mutableMapOf<String, GeckoView>()
+    private var lastActiveTabId: String? = null
 
-private fun bindSessionSafely(view: GeckoView, session: GeckoSession) {
-    val previousOwner = attachedGeckoViews[session]
-    if (previousOwner != null && previousOwner !== view) {
-        runCatching { previousOwner.releaseSession() }
-    }
-    if (view.session !== session) {
-        view.session?.let { old ->
-            attachedGeckoViews.remove(old)
-            runCatching { view.releaseSession() }
+    fun sync(
+        allTabs: List<BrowserTab>,
+        activeTab: BrowserTab,
+        showActiveGecko: Boolean,
+        editingUrl: Boolean,
+        runtime: GeckoRuntime,
+        trackingProtection: Boolean
+    ) {
+        val aliveIds = allTabs.mapTo(HashSet()) { it.id }
+        val toRemove = views.keys.filter { it !in aliveIds }
+        for (id in toRemove) {
+            val dead = views.remove(id) ?: continue
+            runCatching { dead.releaseSession() }
+            container.removeView(dead)
+            if (lastActiveTabId == id) lastActiveTabId = null
         }
-        view.setSession(session)
+
+        if (showActiveGecko) {
+            activeTab.ensureOpened(runtime, trackingProtection)
+            val gv = views.getOrPut(activeTab.id) {
+                GeckoView(container.context).apply {
+                    val ok = applyTextureViewBackend(this)
+                    Log.d("WolfTab", "Created GeckoView tab=${activeTab.id.take(6)} textureView=$ok")
+                    container.addView(
+                        this,
+                        FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    )
+                }
+            }
+            if (gv.session !== activeTab.session) {
+                if (gv.session != null) runCatching { gv.releaseSession() }
+                gv.setSession(activeTab.session)
+                Log.d("WolfTab", "Bound session tab=${activeTab.id.take(6)} url=${activeTab.url.value}")
+            }
+        }
+
+        val currentActiveId = if (showActiveGecko) activeTab.id else null
+        val switched = lastActiveTabId != currentActiveId
+
+        for ((id, gv) in views) {
+            val isActive = id == currentActiveId
+            if (isActive) {
+                if (gv.visibility != View.VISIBLE) gv.visibility = View.VISIBLE
+                if (container.childCount > 1 && container.getChildAt(container.childCount - 1) !== gv) {
+                    gv.bringToFront()
+                }
+                gv.isFocusable = !editingUrl
+                gv.isFocusableInTouchMode = !editingUrl
+                if (editingUrl && gv.hasFocus()) gv.clearFocus()
+                if (switched && activeTab.session.isOpen) {
+                    activateView(gv, activeTab, "tab-switch")
+                }
+            } else {
+                if (gv.visibility != View.INVISIBLE) gv.visibility = View.INVISIBLE
+                gv.isFocusable = false
+                gv.isFocusableInTouchMode = false
+                if (gv.hasFocus()) gv.clearFocus()
+            }
+        }
+        lastActiveTabId = currentActiveId
     }
-    attachedGeckoViews[session] = view
+
+    fun refreshActive(
+        activeTab: BrowserTab,
+        showActiveGecko: Boolean,
+        runtime: GeckoRuntime,
+        trackingProtection: Boolean
+    ) {
+        if (!showActiveGecko) return
+        activeTab.ensureOpened(runtime, trackingProtection)
+        val gv = views[activeTab.id] ?: return
+        if (gv.session === activeTab.session && activeTab.session.isOpen) {
+            activateView(gv, activeTab, "refresh")
+        }
+    }
+
+    private fun activateView(gv: GeckoView, tab: BrowserTab, reason: String) {
+        if (tab.session.isOpen) tab.session.setActive(true)
+        gv.post {
+            if (gv.visibility == View.VISIBLE && gv.session === tab.session && tab.session.isOpen) {
+                tab.session.setActive(true)
+                gv.requestLayout()
+                gv.invalidate()
+                Log.d(
+                    "WolfTab",
+                    "Activated tab=${tab.id.take(6)} reason=$reason w=${gv.width} h=${gv.height} attached=${gv.isAttachedToWindow} painted=${tab.hasPainted.value}"
+                )
+            }
+        }
+    }
+
+    fun releaseAll() {
+        for ((_, gv) in views) {
+            runCatching { gv.releaseSession() }
+        }
+        views.clear()
+        container.removeAllViews()
+        lastActiveTabId = null
+    }
 }
 
-private fun releaseSessionSafely(view: GeckoView) {
-    val current = view.session ?: return
-    if (attachedGeckoViews[current] === view) {
-        attachedGeckoViews.remove(current)
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WebPromptOverlay(
+    s: WolfStrings,
+    request: WebPromptRequest,
+    onDone: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val okLabel = if (s.isTurkish) "Tamam" else "OK"
+    val cancelLabel = if (s.isTurkish) "İptal" else "Cancel"
+
+    when (request) {
+        is WebPromptRequest.Choice -> {
+            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            var selectedIds by remember(request) {
+                mutableStateOf(
+                    request.options
+                        .filter { it.selected && it.id != null }
+                        .mapNotNull { it.id }
+                        .toSet()
+                )
+            }
+
+            ModalBottomSheet(
+                onDismissRequest = {
+                    request.dismiss()
+                    onDone()
+                },
+                sheetState = sheetState,
+                containerColor = colors.surface
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(bottom = 12.dp)
+                ) {
+                    val heading = request.title ?: request.message
+                        ?: if (s.isTurkish) "Seçim yap" else "Select an option"
+                    Text(
+                        text = heading,
+                        color = colors.onSurface,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                    )
+                    if (request.title != null && !request.message.isNullOrBlank()) {
+                        Text(
+                            text = request.message,
+                            color = colors.onSurfaceVariant,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp)
+                        )
+                    }
+                    HorizontalDivider(color = colors.outline.copy(alpha = 0.25f))
+
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 420.dp)
+                    ) {
+                        items(request.options) { opt: FlatChoiceOption ->
+                            when {
+                                opt.isSeparator -> {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(vertical = 4.dp),
+                                        color = colors.outline.copy(alpha = 0.25f)
+                                    )
+                                }
+                                opt.isGroupHeader -> {
+                                    Text(
+                                        text = opt.label,
+                                        color = colors.primary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 4.dp)
+                                    )
+                                }
+                                else -> {
+                                    val optId = opt.id ?: return@items
+                                    val isChecked = if (request.multiple) optId in selectedIds else opt.selected
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable(enabled = !opt.disabled) {
+                                                if (request.multiple) {
+                                                    selectedIds = if (optId in selectedIds) selectedIds - optId else selectedIds + optId
+                                                } else {
+                                                    request.confirmSingle(optId)
+                                                    onDone()
+                                                }
+                                            }
+                                            .padding(horizontal = 20.dp, vertical = 13.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (request.multiple) {
+                                            Checkbox(
+                                                checked = isChecked,
+                                                enabled = !opt.disabled,
+                                                onCheckedChange = {
+                                                    selectedIds = if (optId in selectedIds) selectedIds - optId else selectedIds + optId
+                                                }
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                        }
+                                        Text(
+                                            text = opt.label,
+                                            color = when {
+                                                opt.disabled -> colors.onSurfaceVariant.copy(alpha = 0.45f)
+                                                isChecked -> colors.primary
+                                                else -> colors.onSurface
+                                            },
+                                            fontSize = 14.sp,
+                                            fontWeight = if (isChecked) FontWeight.SemiBold else FontWeight.Normal,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (!request.multiple && isChecked) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = null,
+                                                tint = colors.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (request.multiple) {
+                        HorizontalDivider(color = colors.outline.copy(alpha = 0.25f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(onClick = {
+                                request.dismiss()
+                                onDone()
+                            }) {
+                                Text(cancelLabel)
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            TextButton(onClick = {
+                                request.confirmMultiple(selectedIds.toList())
+                                onDone()
+                            }) {
+                                Text(okLabel, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        is WebPromptRequest.Alert -> {
+            AlertDialog(
+                onDismissRequest = {
+                    request.dismiss()
+                    onDone()
+                },
+                containerColor = colors.surface,
+                title = request.title?.let { { Text(it, color = colors.onSurface) } },
+                text = request.message?.let { { Text(it, color = colors.onSurfaceVariant) } },
+                confirmButton = {
+                    TextButton(onClick = {
+                        request.dismiss()
+                        onDone()
+                    }) { Text(okLabel) }
+                }
+            )
+        }
+
+        is WebPromptRequest.Confirm -> {
+            AlertDialog(
+                onDismissRequest = {
+                    request.dismiss()
+                    onDone()
+                },
+                containerColor = colors.surface,
+                title = request.title?.let { { Text(it, color = colors.onSurface) } },
+                text = request.message?.let { { Text(it, color = colors.onSurfaceVariant) } },
+                confirmButton = {
+                    TextButton(onClick = {
+                        request.answer(true)
+                        onDone()
+                    }) { Text(okLabel) }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        request.answer(false)
+                        onDone()
+                    }) { Text(cancelLabel) }
+                }
+            )
+        }
+
+        is WebPromptRequest.Text -> {
+            var value by remember(request) { mutableStateOf(request.defaultValue) }
+            AlertDialog(
+                onDismissRequest = {
+                    request.dismiss()
+                    onDone()
+                },
+                containerColor = colors.surface,
+                title = request.title?.let { { Text(it, color = colors.onSurface) } },
+                text = {
+                    Column {
+                        if (!request.message.isNullOrBlank()) {
+                            Text(request.message, color = colors.onSurfaceVariant, fontSize = 13.sp)
+                            Spacer(Modifier.height(10.dp))
+                        }
+                        OutlinedTextField(
+                            value = value,
+                            onValueChange = { value = it },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        request.submit(value)
+                        onDone()
+                    }) { Text(okLabel) }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        request.dismiss()
+                        onDone()
+                    }) { Text(cancelLabel) }
+                }
+            )
+        }
     }
-    runCatching { view.releaseSession() }
 }

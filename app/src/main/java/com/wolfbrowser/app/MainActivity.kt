@@ -7,7 +7,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Modifier
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -207,7 +210,7 @@ class MainActivity : ComponentActivity() {
                     isPrivateProvider = { isPrivateMode },
                     onOpenTabUrl = { extUrl, makeActive ->
                         val created = createTab(isPrivateMode, false, extUrl, activeStrings.extensions, defaultDesktopMode)
-                        created.ensureActivated(runtime, trackingProtection)
+                        created.ensureOpened(runtime, trackingProtection)
                         if (makeActive) {
                             if (isPrivateMode) activePrivateTabId = created.id
                             else activeNormalTabId = created.id
@@ -242,7 +245,7 @@ class MainActivity : ComponentActivity() {
                     activeTab.navigate(storeUrl, runtime, trackingProtection, if (isPrivateMode) s.privateTab else s.newTab)
                 } else {
                     val created = createTab(isPrivateMode, false, storeUrl, "Firefox Add-ons", false)
-                    created.ensureActivated(runtime, trackingProtection)
+                    created.ensureOpened(runtime, trackingProtection)
                     if (isPrivateMode) activePrivateTabId = created.id
                     else {
                         activeNormalTabId = created.id
@@ -276,8 +279,75 @@ class MainActivity : ComponentActivity() {
             }
 
             WolfTheme(themeId = themeId, isPrivateMode = isPrivateMode) {
-                if (showSettingsScreen) {
-                    WolfSettingsScreen(
+                Box(modifier = Modifier.fillMaxSize()) {
+                    WolfBrowserScreen(
+                        s = s,
+                        runtime = runtime,
+                        allTabs = tabs,
+                        visibleTabs = visibleTabs,
+                        activeTab = activeTab,
+                        isPrivateMode = isPrivateMode,
+                        searchEngine = searchEngine,
+                        shortcuts = shortcuts,
+                        showAppLinkIcon = showAppLinkIcon,
+                        trackingProtection = trackingProtection,
+                        keepAliveDomains = keepAliveDomains,
+                        extensionManager = extensionManager,
+                        downloadHelper = downloadHelper,
+                        updateState = updateState,
+                        openExtensionsTrigger = openExtensionsTrigger,
+                        isSettingsOpen = showSettingsScreen,
+                        onTogglePrivateMode = switchMode,
+                        onSelectTab = { id ->
+                            val picked = tabs.firstOrNull { it.id == id }
+                            if (picked != null) {
+                                if (picked.isPrivate) {
+                                    activePrivateTabId = id
+                                    isPrivateMode = true
+                                } else {
+                                    activeNormalTabId = id
+                                    isPrivateMode = false
+                                    persistNormalTabs()
+                                }
+                            }
+                        },
+                        onNewTab = { priv ->
+                            val created = createTab(
+                                priv,
+                                false,
+                                "wolf://home",
+                                if (priv) activeStrings.privateTab else activeStrings.newTab,
+                                defaultDesktopMode
+                            )
+                            if (priv) {
+                                activePrivateTabId = created.id
+                                isPrivateMode = true
+                            } else {
+                                activeNormalTabId = created.id
+                                isPrivateMode = false
+                                persistNormalTabs()
+                            }
+                        },
+                        onCloseTab = closeTab,
+                        onClearPrivateTabs = {
+                            val toRemove = tabs.filter { it.isPrivate }.toList()
+                            toRemove.forEach { tab ->
+                                tabs.remove(tab)
+                                tabsRef.remove(tab)
+                                tab.close()
+                            }
+                            activePrivateTabId = ""
+                            isPrivateMode = false
+                        },
+                        onOpenSettings = { showSettingsScreen = true },
+                        onOpenFirefoxStore = openFirefoxStore,
+                        onPickLocalXpi = {
+                            xpiPicker.launch(arrayOf("application/x-xpinstall", "application/octet-stream", "*/*"))
+                        }
+                    )
+
+                    if (showSettingsScreen) {
+                        WolfSettingsScreen(
                         s = s,
                         currentUrl = activeTab.url.value,
                         language = language,
@@ -396,72 +466,8 @@ class MainActivity : ComponentActivity() {
                         onInstallUpdate = { ready ->
                             AppUpdater.installApk(this@MainActivity, ready.apkFile)
                         }
-                    )
-                } else {
-                    WolfBrowserScreen(
-                        s = s,
-                        runtime = runtime,
-                        allTabs = tabs,
-                        visibleTabs = visibleTabs,
-                        activeTab = activeTab,
-                        isPrivateMode = isPrivateMode,
-                        searchEngine = searchEngine,
-                        shortcuts = shortcuts,
-                        showAppLinkIcon = showAppLinkIcon,
-                        trackingProtection = trackingProtection,
-                        keepAliveDomains = keepAliveDomains,
-                        extensionManager = extensionManager,
-                        downloadHelper = downloadHelper,
-                        updateState = updateState,
-                        openExtensionsTrigger = openExtensionsTrigger,
-                        onTogglePrivateMode = switchMode,
-                        onSelectTab = { id ->
-                            val picked = tabs.firstOrNull { it.id == id }
-                            if (picked != null) {
-                                if (picked.isPrivate) {
-                                    activePrivateTabId = id
-                                    isPrivateMode = true
-                                } else {
-                                    activeNormalTabId = id
-                                    isPrivateMode = false
-                                    persistNormalTabs()
-                                }
-                            }
-                        },
-                        onNewTab = { priv ->
-                            val created = createTab(
-                                priv,
-                                false,
-                                "wolf://home",
-                                if (priv) activeStrings.privateTab else activeStrings.newTab,
-                                defaultDesktopMode
-                            )
-                            if (priv) {
-                                activePrivateTabId = created.id
-                                isPrivateMode = true
-                            } else {
-                                activeNormalTabId = created.id
-                                isPrivateMode = false
-                                persistNormalTabs()
-                            }
-                        },
-                        onCloseTab = closeTab,
-                        onClearPrivateTabs = {
-                            val toRemove = tabs.filter { it.isPrivate }.toList()
-                            toRemove.forEach { tab ->
-                                tabs.remove(tab)
-                                tabsRef.remove(tab)
-                                tab.close()
-                            }
-                            activePrivateTabId = ""
-                            isPrivateMode = false
-                        },
-                        onOpenSettings = { showSettingsScreen = true },
-                        onOpenFirefoxStore = openFirefoxStore,
-                        onPickLocalXpi = {
-                            xpiPicker.launch(arrayOf("application/x-xpinstall", "application/octet-stream", "*/*"))
-                        }
-                    )
+                        )
+                    }
                 }
             }
         }
