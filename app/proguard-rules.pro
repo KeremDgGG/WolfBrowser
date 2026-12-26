@@ -5,3 +5,10 @@
 -keep interface org.mozilla.gecko.** { *; }
 -keep class com.wolfbrowser.app.browser.ExtensionManager** { *; }
 -dontwarn org.mozilla.**
+# WolfBrowser GeckoView WebExtension PromptDelegate & R8 safety
+-keepattributes Signature,InnerClasses,EnclosingMethod
+-keep class org.mozilla.geckoview.WebExtension$PermissionPromptResponse { *; }
+-keep class org.mozilla.geckoview.WebExtension$PermissionPromptResponse$** { *; }
+-keep interface org.mozilla.geckoview.WebExtensionController$PromptDelegate { *; }
+-keep class org.mozilla.geckoview.AllowOrDeny { *; }
+-keep class org.mozilla.geckoview.GeckoView { *; }

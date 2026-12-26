@@ -778,7 +778,9 @@ private fun DownloadsAndAppsSection(
     val probes = remember {
         listOf(
             "YouTube" to listOf("com.google.android.youtube"),
+            "YouTube Morphe" to listOf("app.morphe.android.youtube"),
             "YouTube ReVanced" to listOf("app.revanced.android.youtube"),
+            "YouTube RVX" to listOf("app.rvx.android.youtube"),
             "Pixiv" to listOf("jp.pxv.android"),
             "Reddit" to listOf("com.reddit.frontpage"),
             "GitHub" to listOf("com.github.android"),

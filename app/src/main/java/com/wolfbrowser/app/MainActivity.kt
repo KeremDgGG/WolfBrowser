@@ -72,6 +72,7 @@ class MainActivity : ComponentActivity() {
             var keepAliveDomains by remember { mutableStateOf(prefs.keepAliveDomains) }
             var isPrivateMode by remember { mutableStateOf(false) }
             var showSettingsScreen by remember { mutableStateOf(false) }
+            var openExtensionsTrigger by remember { mutableIntStateOf(0) }
             var updateState by remember { mutableStateOf<UpdateState>(UpdateState.Idle) }
 
             val tabs = remember { mutableStateListOf<BrowserTab>() }
@@ -260,9 +261,7 @@ class MainActivity : ComponentActivity() {
 
             LaunchedEffect(activeTab.id, keepAliveDomains, tabs.size) {
                 tabs.forEach { tab ->
-                    if (tab.id == activeTab.id) {
-                        tab.session.setActive(true)
-                    } else {
+                    if (tab.id != activeTab.id) {
                         tab.setBackgroundActive(isUrlKeepAlive(tab.url.value, keepAliveDomains))
                     }
                 }
@@ -371,7 +370,7 @@ class MainActivity : ComponentActivity() {
                         onOpenExtensions = {
                             showSettingsScreen = false
                             extensionManager.refresh()
-                            openFirefoxStore()
+                            openExtensionsTrigger++
                         },
                         onOpenFirefoxStore = openFirefoxStore,
                         onCheckUpdates = {
@@ -414,6 +413,7 @@ class MainActivity : ComponentActivity() {
                         extensionManager = extensionManager,
                         downloadHelper = downloadHelper,
                         updateState = updateState,
+                        openExtensionsTrigger = openExtensionsTrigger,
                         onTogglePrivateMode = switchMode,
                         onSelectTab = { id ->
                             val picked = tabs.firstOrNull { it.id == id }

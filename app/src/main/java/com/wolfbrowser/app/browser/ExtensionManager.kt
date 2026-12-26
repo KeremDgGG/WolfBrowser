@@ -25,9 +25,12 @@ import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebExtensionController
 import java.io.File
 import java.io.FileOutputStream
+import java.lang.reflect.Constructor
+import java.lang.reflect.Modifier
 import java.lang.reflect.ParameterizedType
 import java.lang.reflect.Proxy
 import java.lang.reflect.Type
+import java.lang.reflect.WildcardType
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -101,11 +104,21 @@ class ExtensionManager(
                                 origins = origins,
                                 onDecision = { allow, allowPrivate ->
                                     pendingInstallPrompt.value = null
-                                    val value = buildPromptReturnValue(method.genericReturnType, allow, allowPrivate)
+                                    if (!allow) {
+                                        isBusy.value = false
+                                        message.value = null
+                                    }
+                                    val targetClass = resolvePromptTargetClass(method.name, method.genericReturnType)
+                                    val value = buildPromptResponse(targetClass, allow, allowPrivate, dataPerms)
+                                    Log.d(
+                                        "WolfExt",
+                                        "InstallPrompt karar: method=${method.name} allow=$allow allowPrivate=$allowPrivate target=${targetClass?.name} result=${value?.javaClass?.name}"
+                                    )
                                     if (value != null) {
                                         result.complete(value)
                                     } else {
-                                        Log.e("WolfExt", "Prompt dönüş tipi oluşturulamadı: ${method.genericReturnType}")
+                                        isBusy.value = false
+                                        message.value = stringsProvider().extensionFailed
                                         result.completeExceptionally(IllegalStateException(stringsProvider().extensionFailed))
                                     }
                                 }
@@ -113,12 +126,15 @@ class ExtensionManager(
                         }
                         result
                     }
-                    "onUpdatePrompt" -> {
-                        val value = buildPromptReturnValue(method.genericReturnType, allow = true, allowPrivate = true)
+                    "onUpdatePrompt", "onOptionalPrompt" -> {
+                        val targetClass = resolvePromptTargetClass(method.name, method.genericReturnType)
+                        val value = buildPromptResponse(targetClass, allow = true, allowPrivate = true, dataPerms = emptyList())
                         if (value != null) GeckoResult.fromValue(value) else null
                     }
-                    "onOptionalPrompt" -> {
-                        val value = buildPromptReturnValue(method.genericReturnType, allow = true, allowPrivate = true)
+                    "onDataCollectionPermissionPrompt", "onDataCollectionPermissionsPrompt" -> {
+                        val dataPerms = extractStringList(args, 1)
+                        val targetClass = resolvePromptTargetClass(method.name, method.genericReturnType)
+                        val value = buildPromptResponse(targetClass, allow = true, allowPrivate = true, dataPerms = dataPerms)
                         if (value != null) GeckoResult.fromValue(value) else null
                     }
                     else -> defaultPrimitiveValue(method.returnType)
@@ -127,7 +143,7 @@ class ExtensionManager(
             proxyRef[0] = proxy
             controller.promptDelegate = proxy as WebExtensionController.PromptDelegate
         }.onFailure { err ->
-            Log.e("WolfExt", "PromptDelegate bağlanamadı: ${err.message}", err)
+            Log.e("WolfExt", "PromptDelegate baglanamadi: ${err.message}", err)
         }
     }
 
@@ -152,39 +168,219 @@ class ExtensionManager(
         }
     }
 
-    private fun buildPromptReturnValue(genericReturn: Type?, allow: Boolean, allowPrivate: Boolean): Any? {
-        val target = (genericReturn as? ParameterizedType)
-            ?.actualTypeArguments
-            ?.firstOrNull() as? Class<*>
-            ?: return if (allow) AllowOrDeny.ALLOW else AllowOrDeny.DENY
+    private fun extractGeckoResultTypeArg(genericReturn: Type?): Class<*>? {
+        val rawArg = (genericReturn as? ParameterizedType)?.actualTypeArguments?.firstOrNull() ?: return null
+        return when (rawArg) {
+            is Class<*> -> rawArg
+            is ParameterizedType -> rawArg.rawType as? Class<*>
+            is WildcardType -> rawArg.upperBounds.firstOrNull() as? Class<*>
+            else -> null
+        }
+    }
 
+    private fun resolvePromptTargetClass(methodName: String, genericReturn: Type?): Class<*>? {
+        val fromGeneric = extractGeckoResultTypeArg(genericReturn)
+        if (fromGeneric != null && fromGeneric != Any::class.java) {
+            return fromGeneric
+        }
+        if (methodName == "onInstallPromptRequest") {
+            return runCatching {
+                Class.forName("org.mozilla.geckoview.WebExtension\$PermissionPromptResponse")
+            }.getOrNull()
+        }
+        return AllowOrDeny::class.java
+    }
+
+    private fun buildArgsForParams(
+        params: Array<Class<*>>,
+        allow: Boolean,
+        allowPrivate: Boolean,
+        dataPerms: List<String>
+    ): Array<Any?>? {
+        var boolIdx = 0
+        return Array(params.size) { idx ->
+            val p = params[idx]
+            when {
+                p == Boolean::class.javaPrimitiveType || p == Boolean::class.javaObjectType -> {
+                    when (boolIdx++) {
+                        0 -> allow
+                        1 -> allowPrivate
+                        else -> allow
+                    }
+                }
+                p == Array<String>::class.java -> {
+                    if (allow) dataPerms.toTypedArray() else emptyArray<String>()
+                }
+                Set::class.java.isAssignableFrom(p) -> {
+                    if (allow) dataPerms.toSet() else emptySet<String>()
+                }
+                List::class.java.isAssignableFrom(p) || Collection::class.java.isAssignableFrom(p) -> {
+                    if (allow) dataPerms else emptyList<String>()
+                }
+                p == Int::class.javaPrimitiveType || p == Int::class.javaObjectType -> 0
+                p == Long::class.javaPrimitiveType || p == Long::class.javaObjectType -> 0L
+                p == String::class.java -> null
+                else -> return null
+            }
+        }
+    }
+
+    private fun tryBuilderResponse(
+        target: Class<*>,
+        allow: Boolean,
+        allowPrivate: Boolean,
+        dataPerms: List<String>
+    ): Any? {
+        val builderClass = target.declaredClasses.firstOrNull { it.simpleName == "Builder" } ?: return null
+        var builder: Any? = builderClass.declaredConstructors
+            .firstOrNull { it.parameterTypes.isEmpty() }
+            ?.apply { isAccessible = true }
+            ?.let { runCatching { it.newInstance() }.getOrNull() }
+
+        if (builder == null) {
+            builder = builderClass.declaredConstructors
+                .sortedByDescending { it.parameterTypes.size }
+                .firstNotNullOfOrNull { c ->
+                    val args = buildArgsForParams(c.parameterTypes, allow, allowPrivate, dataPerms) ?: return@firstNotNullOfOrNull null
+                    c.isAccessible = true
+                    runCatching { c.newInstance(*args) }.getOrNull()
+                }
+        }
+        if (builder == null) {
+            builder = target.declaredMethods
+                .firstOrNull { Modifier.isStatic(it.modifiers) && it.returnType == builderClass && it.parameterTypes.isEmpty() }
+                ?.apply { isAccessible = true }
+                ?.let { runCatching { it.invoke(null) }.getOrNull() }
+        }
+        if (builder == null) return null
+
+        for (m in builderClass.methods) {
+            if (!Modifier.isPublic(m.modifiers) || Modifier.isStatic(m.modifiers) || m.parameterTypes.size != 1) continue
+            val lower = m.name.lowercase()
+            val param = m.parameterTypes[0]
+            val argValue: Any? = when {
+                param == Boolean::class.javaPrimitiveType || param == Boolean::class.javaObjectType -> when {
+                    lower.contains("private") -> allowPrivate
+                    lower.contains("data") || lower.contains("tech") || lower.contains("interact") ||
+                        lower.contains("perm") || lower.contains("allow") || lower.contains("grant") -> allow
+                    else -> continue
+                }
+                param == Array<String>::class.java && lower.contains("data") ->
+                    if (allow) dataPerms.toTypedArray() else emptyArray<String>()
+                Set::class.java.isAssignableFrom(param) && lower.contains("data") ->
+                    if (allow) dataPerms.toSet() else emptySet<String>()
+                (List::class.java.isAssignableFrom(param) || Collection::class.java.isAssignableFrom(param)) && lower.contains("data") ->
+                    if (allow) dataPerms else emptyList<String>()
+                else -> continue
+            }
+            val updated = runCatching { m.invoke(builder, argValue) }.getOrNull()
+            if (updated != null && builderClass.isInstance(updated)) {
+                builder = updated
+            }
+        }
+
+        val buildMethod = builderClass.methods.firstOrNull {
+            it.name == "build" && it.parameterTypes.isEmpty() && target.isAssignableFrom(it.returnType)
+        } ?: return null
+        return runCatching { buildMethod.invoke(builder) }.getOrNull()
+    }
+
+    private fun buildPromptResponse(
+        target: Class<*>?,
+        allow: Boolean,
+        allowPrivate: Boolean,
+        dataPerms: List<String>
+    ): Any? {
+        if (target == null) return if (allow) AllowOrDeny.ALLOW else AllowOrDeny.DENY
         if (target == AllowOrDeny::class.java || target.simpleName == "AllowOrDeny") {
             return if (allow) AllowOrDeny.ALLOW else AllowOrDeny.DENY
         }
 
-        val ctor = target.declaredConstructors
-            .filter { c -> c.parameterTypes.isNotEmpty() && c.parameterTypes.all { it == Boolean::class.javaPrimitiveType } }
-            .maxByOrNull { it.parameterTypes.size }
-
-        if (ctor != null) {
-            ctor.isAccessible = true
-            val boolArgs = Array(ctor.parameterTypes.size) { idx ->
-                when (idx) {
-                    0 -> allow
-                    1 -> allowPrivate
-                    else -> allow
-                }
+        if (target.isEnum) {
+            val wanted = if (allow) listOf("ALLOW", "GRANT", "ACCEPT") else listOf("DENY", "REJECT", "CANCEL")
+            return target.enumConstants?.firstOrNull { c ->
+                wanted.any { (c as? Enum<*>)?.name.equals(it, ignoreCase = true) }
             }
-            return runCatching { ctor.newInstance(*boolArgs) }.getOrNull()
         }
 
-        return runCatching {
-            val allowField = target.declaredFields.firstOrNull {
-                it.name.equals(if (allow) "ALLOW" else "DENY", ignoreCase = true)
+        val staticMatch = target.declaredFields.firstOrNull { f ->
+            Modifier.isStatic(f.modifiers) &&
+                target.isAssignableFrom(f.type) &&
+                f.name.equals(if (allow) "ALLOW" else "DENY", ignoreCase = true)
+        }?.let { f ->
+            f.isAccessible = true
+            runCatching { f.get(null) }.getOrNull()
+        }
+        if (staticMatch != null) return staticMatch
+
+        tryBuilderResponse(target, allow, allowPrivate, dataPerms)?.let {
+            if (target.isInstance(it)) return it
+        }
+
+        val ctors = target.declaredConstructors
+            .filter { it.parameterTypes.isNotEmpty() }
+            .sortedWith(
+                compareByDescending<Constructor<*>> { c -> c.parameterTypes.none { p -> p == String::class.java } }
+                    .thenByDescending { it.parameterTypes.size }
+            )
+        for (c in ctors) {
+            val args = buildArgsForParams(c.parameterTypes, allow, allowPrivate, dataPerms) ?: continue
+            c.isAccessible = true
+            val instance = runCatching { c.newInstance(*args) }.getOrNull()
+            if (instance != null && target.isInstance(instance)) return instance
+        }
+
+        for (m in target.declaredMethods) {
+            if (!Modifier.isStatic(m.modifiers) || !target.isAssignableFrom(m.returnType)) continue
+            val lower = m.name.lowercase()
+            if (allow && (lower.contains("deny") || lower.contains("reject") || lower.contains("cancel"))) continue
+            if (!allow && (lower.contains("allow") || lower.contains("grant") || lower.contains("accept"))) continue
+            val args = buildArgsForParams(m.parameterTypes, allow, allowPrivate, dataPerms) ?: continue
+            m.isAccessible = true
+            val instance = runCatching { m.invoke(null, *args) }.getOrNull()
+            if (instance != null && target.isInstance(instance)) return instance
+        }
+
+        val zeroCtor = target.declaredConstructors.firstOrNull { it.parameterTypes.isEmpty() }
+        if (zeroCtor != null) {
+            zeroCtor.isAccessible = true
+            val instance = runCatching { zeroCtor.newInstance() }.getOrNull()
+            if (instance != null && target.isInstance(instance)) {
+                for (f in target.declaredFields) {
+                    if (Modifier.isStatic(f.modifiers)) continue
+                    val lower = f.name.lowercase()
+                    if (f.type == Boolean::class.javaPrimitiveType || f.type == Boolean::class.javaObjectType) {
+                        val v = when {
+                            lower.contains("private") -> allowPrivate
+                            lower.contains("perm") || lower.contains("allow") || lower.contains("grant") ||
+                                lower.contains("data") || lower.contains("tech") || lower.contains("interact") -> allow
+                            else -> continue
+                        }
+                        f.isAccessible = true
+                        runCatching { f.set(instance, v) }
+                    } else if (lower.contains("data")) {
+                        f.isAccessible = true
+                        when {
+                            f.type == Array<String>::class.java ->
+                                runCatching { f.set(instance, if (allow) dataPerms.toTypedArray() else emptyArray<String>()) }
+                            Set::class.java.isAssignableFrom(f.type) ->
+                                runCatching { f.set(instance, if (allow) dataPerms.toSet() else emptySet<String>()) }
+                            List::class.java.isAssignableFrom(f.type) || Collection::class.java.isAssignableFrom(f.type) ->
+                                runCatching { f.set(instance, if (allow) dataPerms else emptyList<String>()) }
+                        }
+                    }
+                }
+                return instance
             }
-            allowField?.isAccessible = true
-            allowField?.get(null)
-        }.getOrNull() ?: if (allow) AllowOrDeny.ALLOW else AllowOrDeny.DENY
+        }
+
+        Log.e(
+            "WolfExt",
+            "Response olusturulamadi: ${target.name} ctors=${target.declaredConstructors.map { it.parameterTypes.map { p -> p.simpleName } }} " +
+                "fields=${target.declaredFields.map { "${it.name}:${it.type.simpleName}" }} " +
+                "methods=${target.declaredMethods.map { "${it.name}(${it.parameterTypes.joinToString { p -> p.simpleName }}):${it.returnType.simpleName}" }}"
+        )
+        return null
     }
 
     fun refresh() {
@@ -382,7 +578,7 @@ class ExtensionManager(
             conn.disconnect()
             if (dest.length() < 4) {
                 dest.delete()
-                error("Dosya boş döndü / Empty file")
+                error("Dosya bos dondu / Empty file")
             }
             val header = dest.inputStream().use { inp ->
                 val buf = ByteArray(2)
@@ -391,11 +587,11 @@ class ExtensionManager(
             }
             if (header[0] != 0x50.toByte() || header[1] != 0x4B.toByte()) {
                 dest.delete()
-                error("Geçersiz .xpi paketi / Invalid .xpi archive")
+                error("Gecersiz .xpi paketi / Invalid .xpi archive")
             }
             return
         }
-        error("Çok fazla yönlendirme / Too many redirects")
+        error("Cok fazla yonlendirme / Too many redirects")
     }
 
     private fun installRemoteDirectFallback(url: String, priorError: Throwable) {
@@ -455,7 +651,7 @@ class ExtensionManager(
             val copied = runCatching {
                 context.contentResolver.openInputStream(uri)?.use { input ->
                     FileOutputStream(dest).use { out -> input.copyTo(out) }
-                } ?: error("Dosya okunamadı / Cannot read file")
+                } ?: error("Dosya okunamadi / Cannot read file")
             }
             withContext(Dispatchers.Main) {
                 copied.onSuccess {

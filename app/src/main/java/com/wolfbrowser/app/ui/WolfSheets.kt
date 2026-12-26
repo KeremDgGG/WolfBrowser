@@ -669,12 +669,20 @@ fun ExtensionPopupSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
-                factory = { ctx -> GeckoView(ctx).apply { setSession(popup.session) } },
+                factory = { ctx ->
+                    GeckoView(ctx).apply {
+                        applyTextureViewBackend(this)
+                        setSession(popup.session)
+                    }
+                },
                 update = { view ->
                     if (view.session !== popup.session) {
-                        if (view.session != null) view.releaseSession()
+                        if (view.session != null) runCatching { view.releaseSession() }
                         view.setSession(popup.session)
                     }
+                },
+                onRelease = { view ->
+                    if (view.session != null) runCatching { view.releaseSession() }
                 }
             )
         }

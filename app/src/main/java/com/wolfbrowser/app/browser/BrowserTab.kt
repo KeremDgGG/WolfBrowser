@@ -16,7 +16,7 @@ class BrowserTab(
     initialUrl: String = "wolf://home",
     initialTitle: String = if (isPrivate) "Gizli Sekme" else "Yeni Sekme",
     initialDesktopMode: Boolean = false,
-    private val openedByGecko: Boolean = false,
+    val openedByGecko: Boolean = false,
     trackingProtection: Boolean = true,
     private val onNewSessionRequested: (isPrivate: Boolean) -> BrowserTab,
     private val onCloseRequested: (tabId: String) -> Unit,
@@ -135,7 +135,7 @@ class BrowserTab(
         }
     }
 
-    fun ensureActivated(runtime: GeckoRuntime, trackingProtection: Boolean) {
+    fun ensureOpened(runtime: GeckoRuntime, trackingProtection: Boolean) {
         session.settings.useTrackingProtection = trackingProtection
         if (!openedByGecko && !session.isOpen) {
             session.open(runtime)
@@ -144,7 +144,13 @@ class BrowserTab(
             needsLazyLoad = false
             session.loadUri(url.value)
         }
-        session.setActive(true)
+    }
+
+    fun ensureActivated(runtime: GeckoRuntime, trackingProtection: Boolean) {
+        ensureOpened(runtime, trackingProtection)
+        if (session.isOpen) {
+            session.setActive(true)
+        }
     }
 
     fun setBackgroundActive(keepAlive: Boolean) {

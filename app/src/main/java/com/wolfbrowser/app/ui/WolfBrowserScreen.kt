@@ -113,7 +113,10 @@ import com.wolfbrowser.app.theme.LocalWolfVisuals
 import com.wolfbrowser.app.update.UpdateState
 import kotlinx.coroutines.delay
 import org.mozilla.geckoview.GeckoRuntime
+import androidx.compose.runtime.key
+import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
+import java.util.WeakHashMap
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -137,6 +140,7 @@ fun WolfBrowserScreen(
     extensionManager: ExtensionManager,
     downloadHelper: DownloadHelper,
     updateState: UpdateState,
+    openExtensionsTrigger: Int = 0,
     onTogglePrivateMode: (Boolean) -> Unit,
     onSelectTab: (String) -> Unit,
     onNewTab: (Boolean) -> Unit,
@@ -173,6 +177,12 @@ fun WolfBrowserScreen(
         editingUrl = false
         focusManager.clearFocus()
         keyboard?.hide()
+    }
+
+    LaunchedEffect(openExtensionsTrigger) {
+        if (openExtensionsTrigger > 0) {
+            activeSheet = ActiveSheet.EXTENSIONS
+        }
     }
 
     LaunchedEffect(visibleTabs.size, activeTab.id) {
@@ -248,24 +258,57 @@ fun WolfBrowserScreen(
                 .fillMaxWidth()
                 .statusBarsPadding()
         ) {
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { ctx ->
-                    GeckoView(ctx).apply {
-                        if (!isHome) activeTab.ensureActivated(runtime, trackingProtection)
-                        setSession(activeTab.session)
-                        visibility = if (isHome) View.INVISIBLE else View.VISIBLE
-                    }
-                },
-                update = { view ->
-                    if (!isHome) activeTab.ensureActivated(runtime, trackingProtection)
-                    if (view.session !== activeTab.session) {
-                        if (view.session != null) view.releaseSession()
-                        view.setSession(activeTab.session)
-                    }
-                    view.visibility = if (isHome) View.INVISIBLE else View.VISIBLE
+            val showGecko = !isHome || activeTab.openedByGecko
+            if (showGecko) {
+                key(activeTab.id) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            GeckoView(ctx).apply {
+                                applyTextureViewBackend(this)
+                                if (!isHome) activeTab.ensureOpened(runtime, trackingProtection)
+                                bindSessionSafely(this, activeTab.session)
+                                val ready = (!isHome || activeTab.openedByGecko) && activeTab.session.isOpen
+                                tag = ready
+                                if (ready) {
+                                    activeTab.session.setActive(true)
+                                    post {
+                                        if (session === activeTab.session && activeTab.session.isOpen) {
+                                            activeTab.session.setActive(true)
+                                            requestLayout()
+                                            invalidate()
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        update = { view ->
+                            if (!isHome) activeTab.ensureOpened(runtime, trackingProtection)
+                            val justAttached = view.session !== activeTab.session
+                            if (justAttached) {
+                                bindSessionSafely(view, activeTab.session)
+                            }
+                            val shouldActivate = (!isHome || activeTab.openedByGecko) && activeTab.session.isOpen
+                            if (shouldActivate && (justAttached || view.tag != true)) {
+                                view.tag = true
+                                activeTab.session.setActive(true)
+                                view.post {
+                                    if (view.session === activeTab.session && activeTab.session.isOpen) {
+                                        activeTab.session.setActive(true)
+                                        view.requestLayout()
+                                        view.invalidate()
+                                    }
+                                }
+                            } else if (!shouldActivate) {
+                                view.tag = false
+                            }
+                        },
+                        onRelease = { view ->
+                            releaseSessionSafely(view)
+                        }
+                    )
                 }
-            )
+            }
 
             androidx.compose.animation.AnimatedVisibility(
                 visible = isHome,
@@ -1132,4 +1175,36 @@ private fun BozkurtEmblem(primary: Color, gold: Color, silver: Color) {
             drawPath(nose, color = silver)
         }
     }
+}
+
+private val attachedGeckoViews = WeakHashMap<GeckoSession, GeckoView>()
+
+internal fun applyTextureViewBackend(view: GeckoView) {
+    runCatching {
+        val backend = view.javaClass.getField("BACKEND_TEXTURE_VIEW").getInt(null)
+        view.javaClass.getMethod("setViewBackend", Int::class.javaPrimitiveType).invoke(view, backend)
+    }
+}
+
+private fun bindSessionSafely(view: GeckoView, session: GeckoSession) {
+    val previousOwner = attachedGeckoViews[session]
+    if (previousOwner != null && previousOwner !== view) {
+        runCatching { previousOwner.releaseSession() }
+    }
+    if (view.session !== session) {
+        view.session?.let { old ->
+            attachedGeckoViews.remove(old)
+            runCatching { view.releaseSession() }
+        }
+        view.setSession(session)
+    }
+    attachedGeckoViews[session] = view
+}
+
+private fun releaseSessionSafely(view: GeckoView) {
+    val current = view.session ?: return
+    if (attachedGeckoViews[current] === view) {
+        attachedGeckoViews.remove(current)
+    }
+    runCatching { view.releaseSession() }
 }
