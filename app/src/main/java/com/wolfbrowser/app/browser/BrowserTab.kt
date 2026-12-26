@@ -6,29 +6,42 @@ import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.WebResponse
 import java.util.UUID
 
 class BrowserTab(
     val id: String = UUID.randomUUID().toString(),
     val isPrivate: Boolean = false,
     initialUrl: String = "wolf://home",
+    initialTitle: String = if (isPrivate) "Gizli Sekme" else "Yeni Sekme",
+    initialDesktopMode: Boolean = false,
     private val openedByGecko: Boolean = false,
+    trackingProtection: Boolean = true,
     private val onNewSessionRequested: (isPrivate: Boolean) -> BrowserTab,
-    private val onCloseRequested: (tabId: String) -> Unit
+    private val onCloseRequested: (tabId: String) -> Unit,
+    private val onDownloadRequested: (response: WebResponse, referer: String) -> Unit,
+    private val onStateChanged: () -> Unit
 ) {
     val session: GeckoSession = GeckoSession(
         GeckoSessionSettings.Builder()
             .usePrivateMode(isPrivate)
+            .useTrackingProtection(trackingProtection)
+            .userAgentMode(
+                if (initialDesktopMode) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+                else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+            )
             .build()
     )
 
     val url = mutableStateOf(initialUrl)
-    val title = mutableStateOf(if (isPrivate) "Gizli Sekme" else "Yeni Sekme")
+    val title = mutableStateOf(initialTitle)
     val progress = mutableIntStateOf(0)
     val isLoading = mutableStateOf(false)
     val canGoBack = mutableStateOf(false)
     val canGoForward = mutableStateOf(false)
-    val desktopMode = mutableStateOf(false)
+    val desktopMode = mutableStateOf(initialDesktopMode)
+
+    private var needsLazyLoad: Boolean = !openedByGecko && initialUrl != "wolf://home"
 
     init {
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
@@ -40,6 +53,8 @@ class BrowserTab(
             ) {
                 if (!url.isNullOrBlank() && url != "about:blank") {
                     this@BrowserTab.url.value = url
+                    needsLazyLoad = false
+                    onStateChanged()
                 }
             }
 
@@ -61,11 +76,16 @@ class BrowserTab(
             override fun onTitleChange(session: GeckoSession, title: String?) {
                 if (!title.isNullOrBlank()) {
                     this@BrowserTab.title.value = title
+                    onStateChanged()
                 }
             }
 
             override fun onCloseRequest(session: GeckoSession) {
                 onCloseRequested(id)
+            }
+
+            override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
+                onDownloadRequested(response, this@BrowserTab.url.value)
             }
         }
 
@@ -80,6 +100,7 @@ class BrowserTab(
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 isLoading.value = false
                 progress.intValue = 100
+                onStateChanged()
             }
 
             override fun onProgressChange(session: GeckoSession, progress: Int) {
@@ -89,25 +110,41 @@ class BrowserTab(
         }
     }
 
-    fun ensureOpen(runtime: GeckoRuntime) {
+    fun ensureActivated(runtime: GeckoRuntime, trackingProtection: Boolean) {
+        session.settings.useTrackingProtection = trackingProtection
         if (!openedByGecko && !session.isOpen) {
             session.open(runtime)
         }
+        if (needsLazyLoad && url.value != "wolf://home") {
+            needsLazyLoad = false
+            session.loadUri(url.value)
+        }
+        session.setActive(true)
     }
 
-    fun navigate(targetUrl: String, runtime: GeckoRuntime) {
+    fun setBackgroundActive(keepAlive: Boolean) {
+        if (session.isOpen) {
+            session.setActive(keepAlive)
+        }
+    }
+
+    fun navigate(targetUrl: String, runtime: GeckoRuntime, trackingProtection: Boolean) {
         url.value = targetUrl
         if (targetUrl == "wolf://home") {
             title.value = if (isPrivate) "Gizli Sekme" else "Yeni Sekme"
             isLoading.value = false
             canGoBack.value = false
+            needsLazyLoad = false
+            onStateChanged()
             return
         }
-        ensureOpen(runtime)
+        needsLazyLoad = false
+        ensureActivated(runtime, trackingProtection)
         session.loadUri(targetUrl)
+        onStateChanged()
     }
 
-    fun toggleDesktopMode(runtime: GeckoRuntime) {
+    fun toggleDesktopMode(runtime: GeckoRuntime, trackingProtection: Boolean) {
         desktopMode.value = !desktopMode.value
         session.settings.userAgentMode = if (desktopMode.value) {
             GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
@@ -115,9 +152,10 @@ class BrowserTab(
             GeckoSessionSettings.USER_AGENT_MODE_MOBILE
         }
         if (url.value != "wolf://home") {
-            ensureOpen(runtime)
+            ensureActivated(runtime, trackingProtection)
             session.reload()
         }
+        onStateChanged()
     }
 
     fun close() {

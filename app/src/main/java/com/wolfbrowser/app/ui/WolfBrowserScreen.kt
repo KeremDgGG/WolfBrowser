@@ -6,6 +6,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,41 +31,34 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -79,30 +74,43 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.wolfbrowser.app.BuildConfig
+import com.wolfbrowser.app.browser.AppLinkResolver
 import com.wolfbrowser.app.browser.BrowserTab
+import com.wolfbrowser.app.browser.DownloadHelper
+import com.wolfbrowser.app.browser.DownloadStatus
+import com.wolfbrowser.app.browser.ExtensionManager
+import com.wolfbrowser.app.browser.ExternalAppMatch
+import com.wolfbrowser.app.data.DownloadMode
 import com.wolfbrowser.app.data.SearchEngine
 import com.wolfbrowser.app.data.extractHostLabel
+import com.wolfbrowser.app.data.isUrlKeepAlive
 import com.wolfbrowser.app.data.normalizeAddressInput
 import com.wolfbrowser.app.theme.LocalWolfVisuals
 import com.wolfbrowser.app.theme.WolfThemeId
 import com.wolfbrowser.app.update.ReleaseInfo
 import com.wolfbrowser.app.update.UpdateState
+import kotlinx.coroutines.delay
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoView
 
@@ -115,24 +123,42 @@ private val defaultQuickSites = listOf(
     QuickSite("Reddit", "https://www.reddit.com", Color(0xFFFF6A00))
 )
 
+private enum class ActiveSheet { NONE, MENU, SETTINGS, EXTENSIONS, DOWNLOADS, TABS }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WolfBrowserScreen(
     runtime: GeckoRuntime,
-    tabs: List<BrowserTab>,
+    allTabs: List<BrowserTab>,
+    visibleTabs: List<BrowserTab>,
     activeTab: BrowserTab,
+    isPrivateMode: Boolean,
     themeId: WolfThemeId,
     searchEngine: SearchEngine,
+    downloadMode: DownloadMode,
+    securePrivateMode: Boolean,
+    trackingProtection: Boolean,
+    keepAliveDomains: Set<String>,
+    extensionManager: ExtensionManager,
+    downloadHelper: DownloadHelper,
     updateState: UpdateState,
+    onTogglePrivateMode: (Boolean) -> Unit,
     onSelectTab: (String) -> Unit,
     onNewTab: (Boolean) -> Unit,
     onCloseTab: (String) -> Unit,
+    onClearPrivateTabs: () -> Unit,
     onSelectTheme: (WolfThemeId) -> Unit,
     onSelectSearchEngine: (SearchEngine) -> Unit,
+    onSelectDownloadMode: (DownloadMode) -> Unit,
+    onToggleSecurePrivate: (Boolean) -> Unit,
+    onToggleTrackingProtection: (Boolean) -> Unit,
+    onUpdateKeepAliveDomains: (Set<String>) -> Unit,
+    onPickLocalXpi: () -> Unit,
     onCheckUpdates: () -> Unit,
     onDownloadUpdate: (ReleaseInfo) -> Unit,
     onInstallUpdate: (UpdateState.ReadyToInstall) -> Unit
 ) {
+    val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
     val visuals = LocalWolfVisuals.current
     val focusManager = LocalFocusManager.current
@@ -140,21 +166,57 @@ fun WolfBrowserScreen(
     val clipboard = LocalClipboardManager.current
 
     var editingUrl by remember { mutableStateOf(false) }
-    var urlDraft by remember { mutableStateOf("") }
-    var menuOpen by remember { mutableStateOf(false) }
+    var urlDraft by remember { mutableStateOf(TextFieldValue("")) }
+    var activeSheet by remember { mutableStateOf(ActiveSheet.NONE) }
+    var appMatches by remember { mutableStateOf<List<ExternalAppMatch>>(emptyList()) }
+    var showAppPicker by remember { mutableStateOf(false) }
+
     val urlFocus = remember { FocusRequester() }
+    val tabListState = rememberLazyListState()
 
     val currentUrl = activeTab.url.value
     val isHome = currentUrl == "wolf://home"
     val isLoading = activeTab.isLoading.value
     val progress = activeTab.progress.intValue
+    val privateCount = allTabs.count { it.isPrivate }
+    val activeDownloadCount = downloadHelper.entries.count { it.status.value == DownloadStatus.DOWNLOADING }
+
+    LaunchedEffect(activeTab.id, isPrivateMode) {
+        editingUrl = false
+        focusManager.clearFocus()
+        keyboard?.hide()
+    }
+
+    LaunchedEffect(visibleTabs.size, activeTab.id) {
+        val idx = visibleTabs.indexOfFirst { it.id == activeTab.id }
+        if (idx >= 0) {
+            tabListState.animateScrollToItem(idx)
+        }
+    }
+
+    LaunchedEffect(currentUrl) {
+        appMatches = if (isHome) {
+            emptyList()
+        } else {
+            AppLinkResolver.findAppsForUrl(context, currentUrl)
+        }
+    }
 
     LaunchedEffect(editingUrl) {
         if (editingUrl) {
-            urlDraft = if (isHome) "" else currentUrl
             urlFocus.requestFocus()
+            delay(30)
+            if (!isHome && urlDraft.text.isNotEmpty()) {
+                urlDraft = urlDraft.copy(selection = TextRange(0, urlDraft.text.length))
+            }
             keyboard?.show()
         }
+    }
+
+    val startEditingUrl: () -> Unit = {
+        val seed = if (isHome) "" else currentUrl
+        urlDraft = TextFieldValue(text = seed, selection = TextRange(0, seed.length))
+        editingUrl = true
     }
 
     val submitUrl: (String) -> Unit = { raw ->
@@ -162,7 +224,7 @@ fun WolfBrowserScreen(
         editingUrl = false
         focusManager.clearFocus()
         keyboard?.hide()
-        activeTab.navigate(dest, runtime)
+        activeTab.navigate(dest, runtime, trackingProtection)
     }
 
     BackHandler {
@@ -171,37 +233,40 @@ fun WolfBrowserScreen(
                 editingUrl = false
                 focusManager.clearFocus()
             }
-            menuOpen -> menuOpen = false
+            extensionManager.activePopup.value != null -> extensionManager.closePopup()
+            activeSheet != ActiveSheet.NONE -> activeSheet = ActiveSheet.NONE
             activeTab.canGoBack.value && !isHome -> activeTab.session.goBack()
-            tabs.size > 1 -> onCloseTab(activeTab.id)
+            visibleTabs.size > 1 -> onCloseTab(activeTab.id)
+            isPrivateMode -> onTogglePrivateMode(false)
         }
     }
 
     val dockBg = colors.surface.copy(alpha = visuals.dockAlpha)
     val dockBorder = colors.outline.copy(alpha = visuals.borderAlpha)
+    val clipText = clipboard.getText()?.text?.trim().orEmpty()
 
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.background)
     ) {
         Box(
             modifier = Modifier
-                .fillMaxSize()
+                .weight(1f)
+                .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(bottom = 112.dp)
         ) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
                     GeckoView(ctx).apply {
-                        if (!isHome) activeTab.ensureOpen(runtime)
+                        if (!isHome) activeTab.ensureActivated(runtime, trackingProtection)
                         setSession(activeTab.session)
                         visibility = if (isHome) View.INVISIBLE else View.VISIBLE
                     }
                 },
                 update = { view ->
-                    if (!isHome) activeTab.ensureOpen(runtime)
+                    if (!isHome) activeTab.ensureActivated(runtime, trackingProtection)
                     if (view.session !== activeTab.session) {
                         if (view.session != null) view.releaseSession()
                         view.setSession(activeTab.session)
@@ -217,93 +282,167 @@ fun WolfBrowserScreen(
             ) {
                 WolfHomeView(
                     searchEngine = searchEngine,
-                    clipboardText = clipboard.getText()?.text?.trim().orEmpty(),
+                    clipboardText = clipText,
                     onOpenUrl = submitUrl
                 )
             }
         }
 
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            if (updateState is UpdateState.Available && !menuOpen) {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { menuOpen = true },
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.primary.copy(alpha = 0.16f),
-                    border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.5f))
+        val banner = downloadHelper.statusBanner.value
+        if (!banner.isNullOrBlank() && activeSheet == ActiveSheet.NONE) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .clickable {
+                        downloadHelper.statusBanner.value = null
+                        activeSheet = ActiveSheet.DOWNLOADS
+                    },
+                shape = RoundedCornerShape(12.dp),
+                color = colors.surfaceVariant,
+                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.45f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.SystemUpdate,
-                            contentDescription = null,
-                            tint = colors.primary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "Yeni surum hazir: ${updateState.info.tagName}",
-                            color = colors.onSurface,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            text = "Incele",
-                            color = colors.primary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
+                    Icon(Icons.Rounded.Download, null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(banner, color = colors.onSurface, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Icon(
+                        Icons.Rounded.Close,
+                        "Kapat",
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clickable { downloadHelper.statusBanner.value = null }
+                    )
                 }
             }
-
+        } else if (updateState is UpdateState.Available && activeSheet == ActiveSheet.NONE) {
             Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-                color = dockBg,
-                border = BorderStroke(1.dp, dockBorder),
-                shadowElevation = 10.dp
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .clickable { activeSheet = ActiveSheet.SETTINGS },
+                shape = RoundedCornerShape(12.dp),
+                color = colors.surfaceVariant,
+                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.5f))
             ) {
-                Column {
-                    if (isLoading && !isHome) {
-                        LinearProgressIndicator(
-                            progress = { (progress / 100f).coerceIn(0.05f, 1f) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(2.5.dp),
-                            color = colors.primary,
-                            trackColor = Color.Transparent
-                        )
-                    }
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.SystemUpdate, null, tint = colors.primary, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Yeni surum hazir: ${updateState.info.tagName}", color = colors.onSurface, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                    Text("Guncelle", color = colors.primary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
 
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
+            color = dockBg,
+            border = BorderStroke(1.dp, dockBorder),
+            shadowElevation = 12.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
+            ) {
+                if (isLoading && !isHome) {
+                    LinearProgressIndicator(
+                        progress = { (progress / 100f).coerceIn(0.05f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.5.dp),
+                        color = colors.primary,
+                        trackColor = Color.Transparent
+                    )
+                }
+
+                if (editingUrl && clipText.isNotEmpty()) {
+                    Surface(
+                        modifier = Modifier
+                            .padding(start = 12.dp, end = 12.dp, top = 8.dp)
+                            .clickable { submitUrl(clipText) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.surfaceVariant
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.ContentPaste, null, tint = colors.primary, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = clipText,
+                                color = colors.onSurface,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                if (!editingUrl) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 8.dp, end = 6.dp, top = 7.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        Row(
+                            modifier = Modifier
+                                .height(32.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (isPrivateMode) colors.primary.copy(alpha = 0.25f)
+                                    else colors.surfaceVariant
+                                )
+                                .border(
+                                    width = if (isPrivateMode) 1.dp else 0.dp,
+                                    color = if (isPrivateMode) colors.primary else Color.Transparent,
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                .clickable { onTogglePrivateMode(!isPrivateMode) }
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.VisibilityOff,
+                                contentDescription = "Gizli Mod",
+                                tint = if (isPrivateMode) colors.primary else colors.onSurfaceVariant,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            if (isPrivateMode) {
+                                Spacer(Modifier.width(4.dp))
+                                Text("Gizli", color = colors.primary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            } else if (privateCount > 0) {
+                                Spacer(Modifier.width(4.dp))
+                                Text("$privateCount", color = colors.primary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+
                         LazyRow(
+                            state = tabListState,
                             modifier = Modifier.weight(1f),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            contentPadding = PaddingValues(end = 6.dp)
+                            contentPadding = PaddingValues(end = 4.dp)
                         ) {
-                            items(tabs, key = { it.id }) { tab ->
+                            items(visibleTabs, key = { it.id }) { tab ->
                                 val selected = tab.id == activeTab.id
+                                val keepAlive = isUrlKeepAlive(tab.url.value, keepAliveDomains)
                                 TabStripPill(
                                     tab = tab,
                                     selected = selected,
+                                    keepAlive = keepAlive,
                                     onSelect = { onSelectTab(tab.id) },
                                     onClose = { onCloseTab(tab.id) }
                                 )
@@ -315,35 +454,86 @@ fun WolfBrowserScreen(
                                 .size(32.dp)
                                 .clip(CircleShape)
                                 .background(colors.surfaceVariant)
-                                .clickable { onNewTab(false) },
+                                .clickable { onNewTab(isPrivateMode) },
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = "Yeni sekme",
-                                tint = colors.onSurface,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Icon(Icons.Rounded.Add, "Yeni sekme", tint = colors.onSurface, modifier = Modifier.size(18.dp))
                         }
                     }
+                }
 
-                    var dragTotal by remember { mutableFloatStateOf(0f) }
+                var hDrag by remember { mutableFloatStateOf(0f) }
+                var vDrag by remember { mutableFloatStateOf(0f) }
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 4.dp, end = 4.dp, bottom = 6.dp, top = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 6.dp, end = 6.dp, bottom = 8.dp, top = if (editingUrl) 8.dp else 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (editingUrl) {
+                        IconButton(
+                            onClick = {
+                                editingUrl = false
+                                focusManager.clearFocus()
+                                keyboard?.hide()
+                            },
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Vazgec", tint = colors.onSurface, modifier = Modifier.size(20.dp))
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(colors.surfaceVariant)
+                                .border(1.5.dp, colors.primary, RoundedCornerShape(22.dp))
+                                .padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            BasicTextField(
+                                value = urlDraft,
+                                onValueChange = { urlDraft = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = colors.onSurface, fontSize = 14.sp),
+                                cursorBrush = SolidColor(colors.primary),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                                keyboardActions = KeyboardActions(onGo = { submitUrl(urlDraft.text) }),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp)
+                                    .focusRequester(urlFocus)
+                            )
+                            if (urlDraft.text.isNotEmpty()) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Temizle",
+                                    tint = colors.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .clickable { urlDraft = TextFieldValue("") }
+                                )
+                            }
+                        }
+
+                        IconButton(
+                            onClick = { submitUrl(urlDraft.text) },
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowForward, "Git", tint = colors.primary, modifier = Modifier.size(21.dp))
+                        }
+                    } else {
                         IconButton(
                             onClick = { if (activeTab.canGoBack.value && !isHome) activeTab.session.goBack() },
                             enabled = activeTab.canGoBack.value && !isHome,
-                            modifier = Modifier.size(38.dp)
+                            modifier = Modifier.size(36.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "Geri",
-                                tint = if (activeTab.canGoBack.value && !isHome) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.4f),
+                                Icons.AutoMirrored.Rounded.ArrowBack,
+                                "Geri",
+                                tint = if (activeTab.canGoBack.value && !isHome) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.35f),
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -351,134 +541,118 @@ fun WolfBrowserScreen(
                         IconButton(
                             onClick = { if (activeTab.canGoForward.value && !isHome) activeTab.session.goForward() },
                             enabled = activeTab.canGoForward.value && !isHome,
-                            modifier = Modifier.size(38.dp)
+                            modifier = Modifier.size(36.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                                contentDescription = "Ileri",
-                                tint = if (activeTab.canGoForward.value && !isHome) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.4f),
+                                Icons.AutoMirrored.Rounded.ArrowForward,
+                                "Ileri",
+                                tint = if (activeTab.canGoForward.value && !isHome) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.35f),
                                 modifier = Modifier.size(20.dp)
                             )
                         }
 
-                        Box(
+                        Row(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(42.dp)
                                 .clip(RoundedCornerShape(21.dp))
-                                .background(colors.surfaceVariant.copy(alpha = if (visuals.isGlass) 0.65f else 0.92f))
-                                .border(
-                                    width = if (editingUrl) 1.5.dp else 0.8.dp,
-                                    color = if (editingUrl) colors.primary else colors.outline.copy(alpha = 0.35f),
-                                    shape = RoundedCornerShape(21.dp)
-                                )
-                                .pointerInput(tabs.size, activeTab.id, editingUrl) {
-                                    if (!editingUrl && tabs.size > 1) {
-                                        detectHorizontalDragGestures(
-                                            onDragStart = { dragTotal = 0f },
-                                            onDragEnd = {
-                                                val idx = tabs.indexOfFirst { it.id == activeTab.id }
-                                                if (idx >= 0) {
-                                                    if (dragTotal < -90f && idx < tabs.lastIndex) {
-                                                        onSelectTab(tabs[idx + 1].id)
-                                                    } else if (dragTotal > 90f && idx > 0) {
-                                                        onSelectTab(tabs[idx - 1].id)
-                                                    }
+                                .background(colors.surfaceVariant)
+                                .border(0.8.dp, colors.outline.copy(alpha = 0.35f), RoundedCornerShape(21.dp))
+                                .pointerInput(visibleTabs.size, activeTab.id) {
+                                    detectHorizontalDragGestures(
+                                        onDragStart = { hDrag = 0f },
+                                        onDragEnd = {
+                                            val idx = visibleTabs.indexOfFirst { it.id == activeTab.id }
+                                            if (idx >= 0 && visibleTabs.size > 1) {
+                                                if (hDrag < -85f && idx < visibleTabs.lastIndex) {
+                                                    onSelectTab(visibleTabs[idx + 1].id)
+                                                } else if (hDrag > 85f && idx > 0) {
+                                                    onSelectTab(visibleTabs[idx - 1].id)
                                                 }
-                                                dragTotal = 0f
-                                            },
-                                            onHorizontalDrag = { _, delta -> dragTotal += delta }
-                                        )
-                                    }
-                                }
-                                .clickable { if (!editingUrl) editingUrl = true }
-                                .padding(horizontal = 12.dp),
-                            contentAlignment = Alignment.CenterStart
-                        ) {
-                            if (editingUrl) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    BasicTextField(
-                                        value = urlDraft,
-                                        onValueChange = { urlDraft = it },
-                                        singleLine = true,
-                                        textStyle = TextStyle(color = colors.onSurface, fontSize = 14.sp),
-                                        cursorBrush = SolidColor(colors.primary),
-                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                                        keyboardActions = KeyboardActions(onGo = { submitUrl(urlDraft) }),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .focusRequester(urlFocus)
-                                    )
-                                    if (urlDraft.isNotEmpty()) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = "Temizle",
-                                            tint = colors.onSurfaceVariant,
-                                            modifier = Modifier
-                                                .size(18.dp)
-                                                .clickable { urlDraft = "" }
-                                        )
-                                    }
-                                }
-                            } else {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Icon(
-                                        imageVector = when {
-                                            activeTab.isPrivate -> Icons.Rounded.VisibilityOff
-                                            isHome -> Icons.Rounded.Search
-                                            currentUrl.startsWith("https://") -> Icons.Rounded.Lock
-                                            else -> Icons.Rounded.Public
+                                            }
+                                            hDrag = 0f
                                         },
-                                        contentDescription = null,
-                                        tint = if (currentUrl.startsWith("https://") || isHome) colors.primary else colors.onSurfaceVariant,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        text = extractHostLabel(currentUrl),
-                                        color = if (isHome) colors.onSurfaceVariant else colors.onSurface,
-                                        fontSize = 14.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
+                                        onHorizontalDrag = { _, delta -> hDrag += delta }
                                     )
                                 }
+                                .pointerInput(Unit) {
+                                    detectVerticalDragGestures(
+                                        onDragStart = { vDrag = 0f },
+                                        onDragEnd = {
+                                            if (vDrag < -65f) activeSheet = ActiveSheet.TABS
+                                            vDrag = 0f
+                                        },
+                                        onVerticalDrag = { _, delta -> vDrag += delta }
+                                    )
+                                }
+                                .clickable(onClick = startEditingUrl)
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = when {
+                                    isPrivateMode -> Icons.Rounded.VisibilityOff
+                                    isHome -> Icons.Rounded.Search
+                                    currentUrl.startsWith("https://") -> Icons.Rounded.Lock
+                                    else -> Icons.Rounded.Public
+                                },
+                                contentDescription = null,
+                                tint = if (currentUrl.startsWith("https://") || isHome || isPrivateMode) colors.primary else colors.onSurfaceVariant,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = extractHostLabel(currentUrl),
+                                color = if (isHome) colors.onSurfaceVariant else colors.onSurface,
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (appMatches.isNotEmpty() && !isHome) {
+                                Spacer(Modifier.width(6.dp))
+                                Image(
+                                    bitmap = appMatches.first().icon,
+                                    contentDescription = "Uygulamada ac",
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .clickable {
+                                            if (appMatches.size == 1) {
+                                                AppLinkResolver.openInApp(context, currentUrl, appMatches.first())
+                                            } else {
+                                                showAppPicker = true
+                                            }
+                                        }
+                                )
                             }
                         }
 
                         IconButton(
                             onClick = {
                                 if (isHome) {
-                                    editingUrl = true
+                                    startEditingUrl()
                                 } else if (isLoading) {
                                     activeTab.session.stop()
                                 } else {
                                     activeTab.session.reload()
                                 }
                             },
-                            modifier = Modifier.size(38.dp)
+                            modifier = Modifier.size(36.dp)
                         ) {
                             Icon(
-                                imageVector = if (isLoading && !isHome) Icons.Rounded.Close else Icons.Rounded.Refresh,
-                                contentDescription = if (isLoading) "Durdur" else "Yenile",
+                                if (isLoading && !isHome) Icons.Rounded.Close else Icons.Rounded.Refresh,
+                                if (isLoading) "Durdur" else "Yenile",
                                 tint = colors.onSurface,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
 
                         IconButton(
-                            onClick = { menuOpen = true },
-                            modifier = Modifier.size(38.dp)
+                            onClick = { activeSheet = ActiveSheet.MENU },
+                            modifier = Modifier.size(36.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MoreVert,
-                                contentDescription = "Menu",
-                                tint = colors.onSurface,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            Icon(Icons.Rounded.MoreVert, "Menu", tint = colors.onSurface, modifier = Modifier.size(20.dp))
                         }
                     }
                 }
@@ -486,37 +660,127 @@ fun WolfBrowserScreen(
         }
     }
 
-    if (menuOpen) {
+    if (activeSheet != ActiveSheet.NONE) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
-            onDismissRequest = { menuOpen = false },
+            onDismissRequest = { activeSheet = ActiveSheet.NONE },
             sheetState = sheetState,
             containerColor = colors.surface
         ) {
-            WolfMenuSheet(
-                activeTab = activeTab,
-                themeId = themeId,
-                searchEngine = searchEngine,
-                updateState = updateState,
-                onNewTab = { isPriv ->
-                    onNewTab(isPriv)
-                    menuOpen = false
-                },
-                onHome = {
-                    activeTab.navigate("wolf://home", runtime)
-                    menuOpen = false
-                },
-                onToggleDesktop = {
-                    activeTab.toggleDesktopMode(runtime)
-                    menuOpen = false
-                },
-                onSelectTheme = onSelectTheme,
-                onSelectSearchEngine = onSelectSearchEngine,
-                onCheckUpdates = onCheckUpdates,
-                onDownloadUpdate = onDownloadUpdate,
-                onInstallUpdate = onInstallUpdate
-            )
+            when (activeSheet) {
+                ActiveSheet.MENU -> QuickMenuSheet(
+                    activeTab = activeTab,
+                    isPrivateMode = isPrivateMode,
+                    extensionManager = extensionManager,
+                    activeDownloadCount = activeDownloadCount,
+                    updateState = updateState,
+                    onTogglePrivateMode = {
+                        onTogglePrivateMode(!isPrivateMode)
+                        activeSheet = ActiveSheet.NONE
+                    },
+                    onNewTab = { priv ->
+                        onNewTab(priv)
+                        activeSheet = ActiveSheet.NONE
+                    },
+                    onHome = {
+                        activeTab.navigate("wolf://home", runtime, trackingProtection)
+                        activeSheet = ActiveSheet.NONE
+                    },
+                    onToggleDesktop = {
+                        activeTab.toggleDesktopMode(runtime, trackingProtection)
+                        activeSheet = ActiveSheet.NONE
+                    },
+                    onOpenTabs = { activeSheet = ActiveSheet.TABS },
+                    onOpenExtensions = {
+                        extensionManager.refresh()
+                        activeSheet = ActiveSheet.EXTENSIONS
+                    },
+                    onOpenDownloads = { activeSheet = ActiveSheet.DOWNLOADS },
+                    onOpenSettings = { activeSheet = ActiveSheet.SETTINGS }
+                )
+
+                ActiveSheet.SETTINGS -> SettingsSheet(
+                    currentUrl = currentUrl,
+                    themeId = themeId,
+                    searchEngine = searchEngine,
+                    downloadMode = downloadMode,
+                    securePrivateMode = securePrivateMode,
+                    trackingProtection = trackingProtection,
+                    keepAliveDomains = keepAliveDomains,
+                    updateState = updateState,
+                    onSelectTheme = onSelectTheme,
+                    onSelectSearchEngine = onSelectSearchEngine,
+                    onSelectDownloadMode = onSelectDownloadMode,
+                    onToggleSecurePrivate = onToggleSecurePrivate,
+                    onToggleTrackingProtection = onToggleTrackingProtection,
+                    onUpdateKeepAliveDomains = onUpdateKeepAliveDomains,
+                    onOpenExtensions = {
+                        extensionManager.refresh()
+                        activeSheet = ActiveSheet.EXTENSIONS
+                    },
+                    onCheckUpdates = onCheckUpdates,
+                    onDownloadUpdate = onDownloadUpdate,
+                    onInstallUpdate = onInstallUpdate
+                )
+
+                ActiveSheet.EXTENSIONS -> ExtensionsSheet(
+                    manager = extensionManager,
+                    onPickLocalXpi = onPickLocalXpi
+                )
+
+                ActiveSheet.DOWNLOADS -> DownloadsSheet(downloadHelper = downloadHelper)
+
+                ActiveSheet.TABS -> TabSwitcherSheet(
+                    allTabs = allTabs,
+                    activeTabId = activeTab.id,
+                    isPrivateMode = isPrivateMode,
+                    keepAliveDomains = keepAliveDomains,
+                    onSwitchMode = { priv -> onTogglePrivateMode(priv) },
+                    onSelectTab = { id ->
+                        onSelectTab(id)
+                        activeSheet = ActiveSheet.NONE
+                    },
+                    onCloseTab = onCloseTab,
+                    onNewTab = { priv ->
+                        onNewTab(priv)
+                        activeSheet = ActiveSheet.NONE
+                    },
+                    onClearPrivateTabs = {
+                        onClearPrivateTabs()
+                        activeSheet = ActiveSheet.NONE
+                    }
+                )
+
+                ActiveSheet.NONE -> Unit
+            }
         }
+    }
+
+    val popup = extensionManager.activePopup.value
+    if (popup != null) {
+        ExtensionPopupSheet(popup = popup, onDismiss = { extensionManager.closePopup() })
+    }
+
+    val installPrompt = extensionManager.pendingInstallPrompt.value
+    if (installPrompt != null) {
+        InstallPromptDialog(request = installPrompt)
+    }
+
+    val pendingDownload = downloadHelper.pendingPrompt.value
+    if (pendingDownload != null) {
+        DownloadChooserDialog(pending = pendingDownload, downloadHelper = downloadHelper)
+    }
+
+    if (showAppPicker && appMatches.isNotEmpty()) {
+        AppLinkPickerDialog(
+            url = currentUrl,
+            matches = appMatches,
+            onPick = { match ->
+                showAppPicker = false
+                AppLinkResolver.openInApp(context, currentUrl, match)
+            },
+            onDismiss = { showAppPicker = false }
+        )
     }
 }
 
@@ -524,6 +788,7 @@ fun WolfBrowserScreen(
 private fun TabStripPill(
     tab: BrowserTab,
     selected: Boolean,
+    keepAlive: Boolean,
     onSelect: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -532,39 +797,43 @@ private fun TabStripPill(
 
     Row(
         modifier = Modifier
-            .height(34.dp)
-            .widthIn(min = 96.dp, max = 165.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .height(32.dp)
+            .widthIn(min = 92.dp, max = 160.dp)
+            .clip(RoundedCornerShape(13.dp))
             .background(
-                if (selected) colors.primary.copy(alpha = 0.2f)
-                else colors.surfaceVariant.copy(alpha = 0.55f)
+                if (selected) colors.primary.copy(alpha = 0.22f)
+                else colors.surfaceVariant.copy(alpha = 0.72f)
             )
             .border(
                 width = if (selected) 1.dp else 0.dp,
-                color = if (selected) colors.primary.copy(alpha = 0.7f) else Color.Transparent,
-                shape = RoundedCornerShape(14.dp)
+                color = if (selected) colors.primary.copy(alpha = 0.78f) else Color.Transparent,
+                shape = RoundedCornerShape(13.dp)
             )
             .pointerInput(tab.id) {
                 detectVerticalDragGestures(
                     onDragStart = { verticalDrag = 0f },
                     onDragEnd = {
-                        if (verticalDrag < -50f) onClose()
+                        if (verticalDrag < -48f) onClose()
                         verticalDrag = 0f
                     },
                     onVerticalDrag = { _, delta -> verticalDrag += delta }
                 )
             }
             .clickable(onClick = onSelect)
-            .padding(horizontal = 10.dp),
+            .padding(horizontal = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
-            imageVector = if (tab.isPrivate) Icons.Rounded.VisibilityOff else Icons.Rounded.Language,
+            imageVector = when {
+                keepAlive -> Icons.Rounded.Bolt
+                tab.isPrivate -> Icons.Rounded.VisibilityOff
+                else -> Icons.Rounded.Language
+            },
             contentDescription = null,
-            tint = if (selected) colors.primary else colors.onSurfaceVariant,
+            tint = if (selected || keepAlive) colors.primary else colors.onSurfaceVariant,
             modifier = Modifier.size(13.dp)
         )
-        Spacer(Modifier.width(6.dp))
+        Spacer(Modifier.width(5.dp))
         Text(
             text = tab.title.value,
             color = if (selected) colors.onSurface else colors.onSurfaceVariant,
@@ -575,7 +844,7 @@ private fun TabStripPill(
             modifier = Modifier.weight(1f, fill = false)
         )
         if (selected) {
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(5.dp))
             Icon(
                 imageVector = Icons.Rounded.Close,
                 contentDescription = "Sekmeyi kapat",
@@ -597,51 +866,71 @@ private fun WolfHomeView(
     val colors = MaterialTheme.colorScheme
     val visuals = LocalWolfVisuals.current
 
+    val bgBrush = when {
+        visuals.isPrivate -> Brush.verticalGradient(
+            listOf(Color(0xFF140A24), Color(0xFF0C0714))
+        )
+        visuals.isBozkurt -> Brush.verticalGradient(
+            listOf(Color(0xFF0F212E), Color(0xFF0A1016), Color(0xFF0A1016))
+        )
+        visuals.isGlass -> Brush.verticalGradient(
+            listOf(colors.background, colors.primary.copy(alpha = 0.08f), colors.background)
+        )
+        else -> Brush.verticalGradient(listOf(colors.background, colors.background))
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                if (visuals.isGlass) {
-                    Brush.verticalGradient(
-                        listOf(colors.background, colors.primary.copy(alpha = 0.08f), colors.background)
-                    )
-                } else {
-                    Brush.verticalGradient(listOf(colors.background, colors.background))
-                }
-            )
+            .background(bgBrush)
             .padding(horizontal = 20.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Box(
-            modifier = Modifier
-                .size(64.dp)
-                .clip(RoundedCornerShape(20.dp))
-                .background(colors.primary.copy(alpha = 0.14f))
-                .border(1.dp, colors.primary.copy(alpha = 0.4f), RoundedCornerShape(20.dp)),
-            contentAlignment = Alignment.Center
-        ) {
+        if (visuals.isPrivate) {
+            Box(
+                modifier = Modifier
+                    .size(72.dp)
+                    .clip(CircleShape)
+                    .background(colors.primary.copy(alpha = 0.16f))
+                    .border(1.5.dp, colors.primary.copy(alpha = 0.55f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.VisibilityOff, null, tint = colors.primary, modifier = Modifier.size(34.dp))
+            }
+            Spacer(Modifier.height(14.dp))
+            Text("Gizli Mod", color = colors.onBackground, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
             Text(
-                text = "W",
-                color = colors.primary,
-                fontSize = 30.sp,
-                fontWeight = FontWeight.Black
+                text = "Bu moddaki sekmeler kapatilinca kaydedilmez ve gecmise eklenmez.",
+                color = colors.onSurfaceVariant,
+                fontSize = 12.sp
+            )
+        } else {
+            if (visuals.isBozkurt) {
+                BozkurtEmblem(primary = colors.primary, silver = Color(0xFFBFD3E2))
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(66.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(colors.primary.copy(alpha = 0.15f))
+                        .border(1.dp, colors.primary.copy(alpha = 0.45f), RoundedCornerShape(20.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("W", color = colors.primary, fontSize = 30.sp, fontWeight = FontWeight.Black)
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            Text("Wolf Browser", color = colors.onBackground, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            Text(
+                text = "${searchEngine.label} ile hizli arama • Surum ${BuildConfig.VERSION_NAME}",
+                color = colors.onSurfaceVariant,
+                fontSize = 12.sp
             )
         }
-        Spacer(Modifier.height(14.dp))
-        Text(
-            text = "Wolf Browser",
-            color = colors.onBackground,
-            fontSize = 24.sp,
-            fontWeight = FontWeight.Bold
-        )
-        Text(
-            text = "${searchEngine.label} ile hizli arama • Surum ${BuildConfig.VERSION_NAME}",
-            color = colors.onSurfaceVariant,
-            fontSize = 12.sp
-        )
 
-        Spacer(Modifier.height(28.dp))
+        Spacer(Modifier.height(26.dp))
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -653,7 +942,7 @@ private fun WolfHomeView(
                         .weight(1f)
                         .clickable { onOpenUrl(site.url) },
                     shape = RoundedCornerShape(18.dp),
-                    color = colors.surface.copy(alpha = visuals.dockAlpha),
+                    color = colors.surface,
                     border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.35f))
                 ) {
                     Column(
@@ -667,43 +956,28 @@ private fun WolfHomeView(
                                 .background(site.accent.copy(alpha = 0.18f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = site.label.first().toString(),
-                                color = site.accent,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 15.sp
-                            )
+                            Text(site.label.first().toString(), color = site.accent, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                         }
                         Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = site.label,
-                            color = colors.onSurface,
-                            fontSize = 12.sp,
-                            maxLines = 1
-                        )
+                        Text(site.label, color = colors.onSurface, fontSize = 12.sp, maxLines = 1)
                     }
                 }
             }
         }
 
         if (clipboardText.startsWith("http://", true) || clipboardText.startsWith("https://", true)) {
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(16.dp))
             Surface(
                 modifier = Modifier.clickable { onOpenUrl(clipboardText) },
                 shape = RoundedCornerShape(16.dp),
-                color = colors.surfaceVariant.copy(alpha = 0.7f),
-                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f))
+                color = colors.surfaceVariant,
+                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.4f))
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ContentPaste,
-                        contentDescription = null,
-                        tint = colors.primary,
-                        modifier = Modifier.size(16.dp)
-                    )
+                    Icon(Icons.Rounded.ContentPaste, null, tint = colors.primary, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = extractHostLabel(clipboardText),
@@ -720,247 +994,83 @@ private fun WolfHomeView(
 }
 
 @Composable
-private fun WolfMenuSheet(
-    activeTab: BrowserTab,
-    themeId: WolfThemeId,
-    searchEngine: SearchEngine,
-    updateState: UpdateState,
-    onNewTab: (Boolean) -> Unit,
-    onHome: () -> Unit,
-    onToggleDesktop: () -> Unit,
-    onSelectTheme: (WolfThemeId) -> Unit,
-    onSelectSearchEngine: (SearchEngine) -> Unit,
-    onCheckUpdates: () -> Unit,
-    onDownloadUpdate: (ReleaseInfo) -> Unit,
-    onInstallUpdate: (UpdateState.ReadyToInstall) -> Unit
-) {
-    val colors = MaterialTheme.colorScheme
-    Column(
+private fun BozkurtEmblem(primary: Color, silver: Color) {
+    Box(
         modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp)
-            .padding(bottom = 26.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+            .size(88.dp)
+            .clip(CircleShape)
+            .background(
+                Brush.radialGradient(listOf(primary.copy(alpha = 0.22f), Color(0xFF0E1B25)))
+            ),
+        contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = "Hizli Islemler",
-            color = colors.onSurface,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold
-        )
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            MenuActionTile(Icons.Rounded.Add, "Yeni Sekme", Modifier.weight(1f)) { onNewTab(false) }
-            MenuActionTile(Icons.Rounded.VisibilityOff, "Gizli", Modifier.weight(1f)) { onNewTab(true) }
-            MenuActionTile(Icons.Rounded.Home, "Ana Sayfa", Modifier.weight(1f), onHome)
-            MenuActionTile(
-                icon = if (activeTab.desktopMode.value) Icons.Rounded.Smartphone else Icons.Rounded.Computer,
-                label = if (activeTab.desktopMode.value) "Mobil" else "Masaustu",
-                modifier = Modifier.weight(1f),
-                onClick = onToggleDesktop
+        Canvas(modifier = Modifier.size(72.dp)) {
+            val w = size.width
+            val h = size.height
+            drawCircle(
+                color = primary.copy(alpha = 0.5f),
+                radius = w * 0.47f,
+                style = Stroke(width = 2.5f)
             )
-        }
 
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                text = "Temalar",
-                color = colors.onSurface,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold
+            // Minimalist Bozkurt bas silueti
+            val head = Path().apply {
+                moveTo(w * 0.22f, h * 0.22f)
+                lineTo(w * 0.39f, h * 0.38f)
+                lineTo(w * 0.50f, h * 0.31f)
+                lineTo(w * 0.61f, h * 0.38f)
+                lineTo(w * 0.78f, h * 0.22f)
+                lineTo(w * 0.74f, h * 0.58f)
+                lineTo(w * 0.50f, h * 0.84f)
+                lineTo(w * 0.26f, h * 0.58f)
+                close()
+            }
+            drawPath(head, color = primary.copy(alpha = 0.92f))
+
+            val brow = Path().apply {
+                moveTo(w * 0.50f, h * 0.31f)
+                lineTo(w * 0.39f, h * 0.38f)
+                lineTo(w * 0.50f, h * 0.47f)
+                lineTo(w * 0.61f, h * 0.38f)
+                close()
+            }
+            drawPath(brow, color = silver.copy(alpha = 0.42f))
+
+            val leftEye = Path().apply {
+                moveTo(w * 0.32f, h * 0.47f)
+                lineTo(w * 0.45f, h * 0.54f)
+                lineTo(w * 0.34f, h * 0.58f)
+                close()
+            }
+            val rightEye = Path().apply {
+                moveTo(w * 0.68f, h * 0.47f)
+                lineTo(w * 0.55f, h * 0.54f)
+                lineTo(w * 0.66f, h * 0.58f)
+                close()
+            }
+            drawPath(leftEye, color = Color(0xFF0A1016))
+            drawPath(rightEye, color = Color(0xFF0A1016))
+
+            val nose = Path().apply {
+                moveTo(w * 0.43f, h * 0.66f)
+                lineTo(w * 0.50f, h * 0.75f)
+                lineTo(w * 0.57f, h * 0.66f)
+                lineTo(w * 0.50f, h * 0.685f)
+                close()
+            }
+            drawPath(nose, color = silver)
+
+            // Alin uzerinde kucuk hilal cizgisi
+            drawCircle(
+                color = silver.copy(alpha = 0.95f),
+                radius = w * 0.048f,
+                center = Offset(w * 0.50f, h * 0.21f)
             )
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(WolfThemeId.entries) { candidate ->
-                    val selected = candidate == themeId
-                    Surface(
-                        modifier = Modifier
-                            .width(126.dp)
-                            .clickable { onSelectTheme(candidate) },
-                        shape = RoundedCornerShape(16.dp),
-                        color = candidate.previewBg,
-                        border = BorderStroke(
-                            width = if (selected) 2.dp else 1.dp,
-                            color = if (selected) colors.primary else colors.outline.copy(alpha = 0.4f)
-                        )
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(Modifier.size(16.dp).clip(CircleShape).background(candidate.previewAccent))
-                                Box(Modifier.size(12.dp).clip(CircleShape).background(candidate.previewSurface))
-                                if (selected) {
-                                    Spacer(Modifier.weight(1f))
-                                    Icon(
-                                        imageVector = Icons.Rounded.CheckCircle,
-                                        contentDescription = null,
-                                        tint = candidate.previewAccent,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            Text(
-                                text = candidate.title,
-                                color = if (candidate == WolfThemeId.DAYLIGHT) Color(0xFF1B1D20) else Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1
-                            )
-                            Text(
-                                text = candidate.subtitle,
-                                color = if (candidate == WolfThemeId.DAYLIGHT) Color(0xFF5D6168) else Color(0xFFA8B3C2),
-                                fontSize = 10.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                text = "Arama Motoru",
-                color = colors.onSurface,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold
+            drawCircle(
+                color = Color(0xFF0F212E),
+                radius = w * 0.039f,
+                center = Offset(w * 0.525f, h * 0.20f)
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SearchEngine.entries.forEach { engine ->
-                    FilterChip(
-                        selected = engine == searchEngine,
-                        onClick = { onSelectSearchEngine(engine) },
-                        label = { Text(engine.label, fontSize = 12.sp) }
-                    )
-                }
-            }
-        }
-
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = colors.surfaceVariant.copy(alpha = 0.55f),
-            border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.35f))
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Rounded.SystemUpdate,
-                        contentDescription = null,
-                        tint = colors.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Uygulama Guncellemesi",
-                            color = colors.onSurface,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "Mevcut surum: ${BuildConfig.VERSION_NAME}",
-                            color = colors.onSurfaceVariant,
-                            fontSize = 11.sp
-                        )
-                    }
-                }
-
-                when (updateState) {
-                    UpdateState.Idle -> {
-                        OutlinedButton(onClick = onCheckUpdates, modifier = Modifier.fillMaxWidth()) {
-                            Text("Guncellemeleri Denetle")
-                        }
-                    }
-                    UpdateState.Checking -> {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                        Text("GitHub Releases kontrol ediliyor...", color = colors.onSurfaceVariant, fontSize = 12.sp)
-                    }
-                    is UpdateState.UpToDate -> {
-                        Text("Uygulama guncel.", color = colors.primary, fontSize = 12.sp)
-                        OutlinedButton(onClick = onCheckUpdates, modifier = Modifier.fillMaxWidth()) {
-                            Text("Tekrar Denetle")
-                        }
-                    }
-                    is UpdateState.Available -> {
-                        Text(
-                            text = "Yeni surum bulundu: ${updateState.info.tagName}",
-                            color = colors.onSurface,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Text(
-                            text = updateState.info.notes,
-                            color = colors.onSurfaceVariant,
-                            fontSize = 11.sp,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Button(onClick = { onDownloadUpdate(updateState.info) }, modifier = Modifier.fillMaxWidth()) {
-                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Indir ve Guncelle")
-                        }
-                    }
-                    is UpdateState.Downloading -> {
-                        if (updateState.progress >= 0) {
-                            LinearProgressIndicator(
-                                progress = { updateState.progress / 100f },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Text("Indiriliyor: %${updateState.progress}", color = colors.onSurfaceVariant, fontSize = 12.sp)
-                        } else {
-                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                            Text("Indiriliyor...", color = colors.onSurfaceVariant, fontSize = 12.sp)
-                        }
-                    }
-                    is UpdateState.ReadyToInstall -> {
-                        Button(onClick = { onInstallUpdate(updateState) }, modifier = Modifier.fillMaxWidth()) {
-                            Text("Kurulumu Baslat")
-                        }
-                    }
-                    is UpdateState.Error -> {
-                        Text(updateState.message, color = colors.error, fontSize = 12.sp)
-                        OutlinedButton(onClick = onCheckUpdates, modifier = Modifier.fillMaxWidth()) {
-                            Text("Tekrar Dene")
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun MenuActionTile(
-    icon: ImageVector,
-    label: String,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    val colors = MaterialTheme.colorScheme
-    Surface(
-        modifier = modifier.clickable(onClick = onClick),
-        shape = RoundedCornerShape(14.dp),
-        color = colors.surfaceVariant.copy(alpha = 0.65f)
-    ) {
-        Column(
-            modifier = Modifier.padding(vertical = 12.dp, horizontal = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Icon(imageVector = icon, contentDescription = null, tint = colors.primary, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.height(6.dp))
-            Text(text = label, color = colors.onSurface, fontSize = 11.sp, maxLines = 1)
         }
     }
 }
