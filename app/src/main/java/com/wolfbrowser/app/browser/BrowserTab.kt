@@ -93,7 +93,8 @@ class BrowserTab(
     initialGroupId: String? = null,
     private val onPageVisited: (url: String, title: String) -> Unit = { _, _ -> },
     private val onTitleReady: (url: String, title: String) -> Unit = { _, _ -> },
-    private val onTrackerBlocked: (count: Int) -> Unit = {}
+    private val onTrackerBlocked: (count: Int) -> Unit = {},
+    private val isTurkishProvider: () -> Boolean = { true }
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -151,19 +152,21 @@ class BrowserTab(
                 if (!url.isNullOrBlank() && url != "about:blank") {
                     this@BrowserTab.url.value = url
                     this@BrowserTab.isSecurePage.value = url.startsWith("https://", true)
-                    this@BrowserTab.isSleeping.value = false
-                    this@BrowserTab.lastActiveAt.value = System.currentTimeMillis()
                     needsLazyLoad = false
                     onStateChanged()
                 }
             }
 
             override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
-                this@BrowserTab.canGoBack.value = canGoBack
+                if (this@BrowserTab.url.value != "wolf://home") {
+                    this@BrowserTab.canGoBack.value = canGoBack
+                }
             }
 
             override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) {
-                this@BrowserTab.canGoForward.value = canGoForward
+                if (this@BrowserTab.url.value != "wolf://home") {
+                    this@BrowserTab.canGoForward.value = canGoForward
+                }
             }
 
             override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
@@ -174,7 +177,7 @@ class BrowserTab(
 
         session.contentDelegate = object : GeckoSession.ContentDelegate {
             override fun onTitleChange(session: GeckoSession, title: String?) {
-                if (!title.isNullOrBlank()) {
+                if (!title.isNullOrBlank() && this@BrowserTab.url.value != "wolf://home") {
                     this@BrowserTab.title.value = title
                     if (!isPrivate && this@BrowserTab.url.value.startsWith("http", true)) {
                         onTitleReady(this@BrowserTab.url.value, title)
@@ -198,16 +201,22 @@ class BrowserTab(
 
             override fun onCrash(session: GeckoSession) {
                 Log.w("WolfTab", "onCrash id=${id.take(6)} url=${this@BrowserTab.url.value}")
+                pendingPrompt.value?.dismiss()
+                pendingPrompt.value = null
                 hasPainted.value = false
                 isLoading.value = false
                 if (this@BrowserTab.url.value != "wolf://home") needsLazyLoad = true
+                onStateChanged()
             }
 
             override fun onKill(session: GeckoSession) {
                 Log.w("WolfTab", "onKill id=${id.take(6)} url=${this@BrowserTab.url.value}")
+                pendingPrompt.value?.dismiss()
+                pendingPrompt.value = null
                 hasPainted.value = false
                 isLoading.value = false
                 if (this@BrowserTab.url.value != "wolf://home") needsLazyLoad = true
+                onStateChanged()
             }
 
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
@@ -219,7 +228,10 @@ class BrowserTab(
                     disp.contains(".xpi", ignoreCase = true) ||
                     isXpiDownloadUrl(response.uri)
                 ) {
-                    runCatching { response.body?.close() }
+                    val body = response.body
+                    if (body != null) {
+                        Thread { runCatching { body.close() } }.start()
+                    }
                     onExtensionDownloadRequested(response.uri)
                 } else {
                     onDownloadRequested(response, this@BrowserTab.url.value)
@@ -230,8 +242,11 @@ class BrowserTab(
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
                 if (url != "about:blank") {
+                    pendingPrompt.value?.dismiss()
+                    pendingPrompt.value = null
                     this@BrowserTab.url.value = url
                     this@BrowserTab.isSecurePage.value = url.startsWith("https://", true)
+                    progress.intValue = 0
                     blockedTrackerCount.intValue = 0
                     blockedCategories.value = emptyMap()
                     isLoading.value = true
@@ -240,7 +255,9 @@ class BrowserTab(
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 isLoading.value = false
-                progress.intValue = 100
+                if (this@BrowserTab.url.value != "wolf://home") {
+                    progress.intValue = 100
+                }
                 if (success && !isPrivate && this@BrowserTab.url.value.startsWith("http", true)) {
                     onPageVisited(this@BrowserTab.url.value, this@BrowserTab.title.value)
                 }
@@ -248,6 +265,7 @@ class BrowserTab(
             }
 
             override fun onProgressChange(session: GeckoSession, progress: Int) {
+                if (this@BrowserTab.url.value == "wolf://home") return
                 this@BrowserTab.progress.intValue = progress
                 if (progress >= 100) isLoading.value = false
             }
@@ -383,19 +401,21 @@ class BrowserTab(
     }
 
     private fun classifyBlockEvent(event: Any?): String {
-        if (event == null) return "İzleyici"
+        val tr = isTurkishProvider()
+        if (event == null) return if (tr) "İzleyici" else "Tracker"
         val anti = readIntProperty(event, "getAntiTrackingCategory", "antiTrackingCategory")
         val cookie = readIntProperty(event, "getCookieBehaviorCategory", "cookieBehaviorCategory")
         val safe = readIntProperty(event, "getSafeBrowsingCategory", "safeBrowsingCategory")
         return when {
-            safe != 0 -> "Güvenlik"
-            anti and (1 shl 2) != 0 -> "Reklam"
-            anti and (1 shl 8) != 0 -> "Parmak izi"
-            anti and (1 shl 7) != 0 -> "Kripto"
-            anti and (1 shl 3) != 0 -> "Sosyal"
-            anti != 0 -> "İzleyici"
-            cookie != 0 -> "Çerez"
-            else -> "İzleyici"
+            safe != 0 -> if (tr) "Güvenlik" else "Security"
+            flagAd != 0 && (anti and flagAd) != 0 -> if (tr) "Reklam" else "Ads"
+            flagFingerprinting != 0 && (anti and flagFingerprinting) != 0 -> if (tr) "Parmak izi" else "Fingerprinting"
+            flagCryptomining != 0 && (anti and flagCryptomining) != 0 -> if (tr) "Kripto" else "Cryptomining"
+            flagSocial != 0 && (anti and flagSocial) != 0 -> if (tr) "Sosyal" else "Social"
+            flagAnalytic != 0 && (anti and flagAnalytic) != 0 -> if (tr) "Analitik" else "Analytics"
+            anti != 0 -> if (tr) "İzleyici" else "Tracker"
+            cookie != 0 -> if (tr) "Çerez" else "Cookies"
+            else -> if (tr) "İzleyici" else "Tracker"
         }
     }
 
@@ -556,7 +576,7 @@ class BrowserTab(
     }
 
     fun sleepIfIdle(timeoutMinutes: Int, keepAliveDomains: Set<String>) {
-        if (timeoutMinutes <= 0 || !session.isOpen || url.value == "wolf://home") return
+        if (timeoutMinutes <= 0 || isSleeping.value || !session.isOpen || url.value == "wolf://home") return
         if (isUrlKeepAlive(url.value, keepAliveDomains)) return
         val elapsedMs = System.currentTimeMillis() - lastActiveAt.value
         if (elapsedMs >= timeoutMinutes * 60_000L) {
@@ -566,17 +586,26 @@ class BrowserTab(
     }
 
     fun navigate(targetUrl: String, runtime: GeckoRuntime, trackingProtection: Boolean, homeTitle: String) {
+        pendingPrompt.value?.dismiss()
+        pendingPrompt.value = null
         url.value = targetUrl
         isSecurePage.value = targetUrl.startsWith("https://", true)
         markActive()
         if (targetUrl == "wolf://home") {
             title.value = homeTitle
             isLoading.value = false
+            progress.intValue = 0
             canGoBack.value = false
+            canGoForward.value = false
             needsLazyLoad = false
             hasPainted.value = false
             blockedTrackerCount.intValue = 0
             blockedCategories.value = emptyMap()
+            if (session.isOpen) {
+                runCatching { session.stop() }
+                session.loadUri("about:blank")
+                session.setActive(false)
+            }
             onStateChanged()
             return
         }
@@ -611,5 +640,20 @@ class BrowserTab(
         if (session.isOpen) {
             session.close()
         }
+    }
+
+    companion object {
+        private val antiTrackingClass by lazy {
+            runCatching { Class.forName("org.mozilla.geckoview.ContentBlocking\$AntiTracking") }.getOrNull()
+        }
+
+        private fun antiTrackingFlag(name: String): Int =
+            runCatching { antiTrackingClass?.getField(name)?.getInt(null) ?: 0 }.getOrDefault(0)
+
+        private val flagAd by lazy { antiTrackingFlag("AD") }
+        private val flagAnalytic by lazy { antiTrackingFlag("ANALYTIC") }
+        private val flagSocial by lazy { antiTrackingFlag("SOCIAL") }
+        private val flagCryptomining by lazy { antiTrackingFlag("CRYPTOMINING") }
+        private val flagFingerprinting by lazy { antiTrackingFlag("FINGERPRINTING") }
     }
 }

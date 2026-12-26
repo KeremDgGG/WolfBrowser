@@ -118,7 +118,7 @@ class WolfApp : Application() {
                 invokeAnyIntSetter(cbSettings, listOf("setEnhancedTrackingProtectionLevel", "enhancedTrackingProtectionLevel"), etpLevel)
 
                 val cookieBehavior = when {
-                    prefs.strictTrackingMode -> resolveStaticInt(cookieClass, listOf("ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS", "ACCEPT_NON_TRACKERS", "ACCEPT_FIRST_PARTY"), 3)
+                    prefs.trackingProtection && prefs.strictTrackingMode -> resolveStaticInt(cookieClass, listOf("ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS", "ACCEPT_NON_TRACKERS", "ACCEPT_FIRST_PARTY"), 3)
                     !prefs.thirdPartyCookies -> resolveStaticInt(cookieClass, listOf("ACCEPT_FIRST_PARTY", "ACCEPT_NON_TRACKERS"), 1)
                     else -> resolveStaticInt(cookieClass, listOf("ACCEPT_ALL"), 0)
                 }
@@ -127,30 +127,39 @@ class WolfApp : Application() {
                 Log.w("WolfApp", "ContentBlocking ayari uygulanamadi: ${it.message}")
             }
 
-            if (prefs.blockAutoplay) {
-                val blocked = resolveStaticInt(
-                    runCatching { Class.forName("org.mozilla.geckoview.GeckoSessionSettings") }.getOrNull(),
-                    listOf("AUTOPLAY_DEFAULT_BLOCKED"),
-                    1
-                )
-                invokeAnyIntSetter(settings, listOf("setAutoplayDefault", "autoplayDefault"), blocked)
+            val autoplayClasses = listOfNotNull(
+                GeckoRuntimeSettings::class.java,
+                runCatching { Class.forName("org.mozilla.geckoview.GeckoSessionSettings") }.getOrNull()
+            )
+            val autoplayVal = if (prefs.blockAutoplay) {
+                resolveStaticIntAcross(autoplayClasses, listOf("AUTOPLAY_DEFAULT_BLOCKED"), 1)
             } else {
-                val allowed = resolveStaticInt(
-                    runCatching { Class.forName("org.mozilla.geckoview.GeckoSessionSettings") }.getOrNull(),
-                    listOf("AUTOPLAY_DEFAULT_ALLOWED"),
-                    0
-                )
-                invokeAnyIntSetter(settings, listOf("setAutoplayDefault", "autoplayDefault"), allowed)
+                resolveStaticIntAcross(autoplayClasses, listOf("AUTOPLAY_DEFAULT_ALLOWED"), 0)
             }
+            invokeAnyIntSetter(settings, listOf("setAutoplayDefault", "autoplayDefault"), autoplayVal)
         }
 
         private fun resolveStaticInt(clazz: Class<*>?, names: List<String>, fallback: Int): Int {
-            if (clazz == null) return fallback
-            for (name in names) {
-                runCatching {
-                    return clazz.getField(name).getInt(null)
+            if (clazz != null) {
+                for (name in names) {
+                    runCatching {
+                        return clazz.getField(name).getInt(null)
+                    }
                 }
             }
+            Log.w("WolfApp", "Sabit bulunamadi: ${clazz?.name} $names (fallback=$fallback)")
+            return fallback
+        }
+
+        private fun resolveStaticIntAcross(classes: List<Class<*>>, names: List<String>, fallback: Int): Int {
+            for (clazz in classes) {
+                for (name in names) {
+                    runCatching {
+                        return clazz.getField(name).getInt(null)
+                    }
+                }
+            }
+            Log.w("WolfApp", "Sabit bulunamadi: ${classes.map { it.name }} $names (fallback=$fallback)")
             return fallback
         }
 
