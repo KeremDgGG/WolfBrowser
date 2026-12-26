@@ -275,7 +275,7 @@ fun WolfBrowserScreen(
                 }
             )
 
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = isHome,
                 enter = fadeIn(),
                 exit = fadeOut()
