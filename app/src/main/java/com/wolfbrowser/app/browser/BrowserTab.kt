@@ -5,12 +5,14 @@ import android.os.Looper
 import android.util.Log
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import com.wolfbrowser.app.data.isUrlKeepAlive
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.WebResponse
+import java.lang.reflect.Proxy
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -87,7 +89,11 @@ class BrowserTab(
     private val onCloseRequested: (tabId: String) -> Unit,
     private val onExtensionDownloadRequested: (url: String) -> Unit,
     private val onDownloadRequested: (response: WebResponse, referer: String) -> Unit,
-    private val onStateChanged: () -> Unit
+    private val onStateChanged: () -> Unit,
+    initialGroupId: String? = null,
+    private val onPageVisited: (url: String, title: String) -> Unit = { _, _ -> },
+    private val onTitleReady: (url: String, title: String) -> Unit = { _, _ -> },
+    private val onTrackerBlocked: (count: Int) -> Unit = {}
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -112,9 +118,18 @@ class BrowserTab(
     val hasPainted = mutableStateOf(false)
     val pendingPrompt = mutableStateOf<WebPromptRequest?>(null)
 
+    val groupId = mutableStateOf<String?>(initialGroupId)
+    val lastActiveAt = mutableStateOf(System.currentTimeMillis())
+    val blockedTrackerCount = mutableIntStateOf(0)
+    val blockedCategories = mutableStateOf>(emptyMap())
+    val isSleeping = mutableStateOf(false)
+    val isSecurePage = mutableStateOf(initialUrl.startsWith("https://", true))
+
     private var needsLazyLoad: Boolean = !openedByGecko && initialUrl != "wolf://home"
 
     init {
+        attachContentBlockingDelegate()
+
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLoadRequest(
                 session: GeckoSession,
@@ -135,6 +150,9 @@ class BrowserTab(
             ) {
                 if (!url.isNullOrBlank() && url != "about:blank") {
                     this@BrowserTab.url.value = url
+                    this@BrowserTab.isSecurePage.value = url.startsWith("https://", true)
+                    this@BrowserTab.isSleeping.value = false
+                    this@BrowserTab.lastActiveAt.value = System.currentTimeMillis()
                     needsLazyLoad = false
                     onStateChanged()
                 }
@@ -158,6 +176,9 @@ class BrowserTab(
             override fun onTitleChange(session: GeckoSession, title: String?) {
                 if (!title.isNullOrBlank()) {
                     this@BrowserTab.title.value = title
+                    if (!isPrivate && this@BrowserTab.url.value.startsWith("http", true)) {
+                        onTitleReady(this@BrowserTab.url.value, title)
+                    }
                     onStateChanged()
                 }
             }
@@ -210,6 +231,9 @@ class BrowserTab(
             override fun onPageStart(session: GeckoSession, url: String) {
                 if (url != "about:blank") {
                     this@BrowserTab.url.value = url
+                    this@BrowserTab.isSecurePage.value = url.startsWith("https://", true)
+                    blockedTrackerCount.intValue = 0
+                    blockedCategories.value = emptyMap()
                     isLoading.value = true
                 }
             }
@@ -217,6 +241,9 @@ class BrowserTab(
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 isLoading.value = false
                 progress.intValue = 100
+                if (success && !isPrivate && this@BrowserTab.url.value.startsWith("http", true)) {
+                    onPageVisited(this@BrowserTab.url.value, this@BrowserTab.title.value)
+                }
                 onStateChanged()
             }
 
@@ -318,6 +345,143 @@ class BrowserTab(
         }
     }
 
+    private fun attachContentBlockingDelegate() {
+        runCatching {
+            val delegateClass = Class.forName("org.mozilla.geckoview.ContentBlocking\$Delegate")
+            val setter = session.javaClass.getMethod("setContentBlockingDelegate", delegateClass)
+            val proxyRef = arrayOfNulls<Any>(1)
+            val proxy = Proxy.newProxyInstance(delegateClass.classLoader, arrayOf(delegateClass)) { _, method, args ->
+                when (method.name) {
+                    "toString" -> "WolfContentBlockingDelegate"
+                    "hashCode" -> System.identityHashCode(proxyRef[0])
+                    "equals" -> args?.firstOrNull() === proxyRef[0]
+                    "onContentBlocked" -> {
+                        val event = args?.getOrNull(1)
+                        val category = classifyBlockEvent(event)
+                        mainHandler.post {
+                            blockedTrackerCount.intValue += 1
+                            val updated = blockedCategories.value.toMutableMap()
+                            updated[category] = (updated[category] ?: 0) + 1
+                            blockedCategories.value = updated
+                            onTrackerBlocked(blockedTrackerCount.intValue)
+                        }
+                        null
+                    }
+                    else -> when (method.returnType) {
+                        Boolean::class.javaPrimitiveType -> false
+                        Int::class.javaPrimitiveType -> 0
+                        Long::class.javaPrimitiveType -> 0L
+                        else -> null
+                    }
+                }
+            }
+            proxyRef[0] = proxy
+            setter.invoke(session, proxy)
+        }.onFailure {
+            Log.w("WolfTab", "ContentBlocking delegate baglanamadi: ${it.message}")
+        }
+    }
+
+    private fun classifyBlockEvent(event: Any?): String {
+        if (event == null) return "İzleyici"
+        val anti = readIntProperty(event, "getAntiTrackingCategory", "antiTrackingCategory")
+        val cookie = readIntProperty(event, "getCookieBehaviorCategory", "cookieBehaviorCategory")
+        val safe = readIntProperty(event, "getSafeBrowsingCategory", "safeBrowsingCategory")
+        return when {
+            safe != 0 -> "Güvenlik"
+            anti and (1 shl 2) != 0 -> "Reklam"
+            anti and (1 shl 8) != 0 -> "Parmak izi"
+            anti and (1 shl 7) != 0 -> "Kripto"
+            anti and (1 shl 3) != 0 -> "Sosyal"
+            anti != 0 -> "İzleyici"
+            cookie != 0 -> "Çerez"
+            else -> "İzleyici"
+        }
+    }
+
+    private fun readIntProperty(obj: Any, methodName: String, fieldName: String): Int {
+        runCatching {
+            val v = obj.javaClass.getMethod(methodName).invoke(obj)
+            if (v is Int) return v
+        }
+        runCatching {
+            val v = obj.javaClass.getField(fieldName).get(obj)
+            if (v is Int) return v
+        }
+        return 0
+    }
+
+    private fun readBoolProperty(obj: Any?, fieldName: String): Boolean {
+        if (obj == null) return false
+        runCatching {
+            val v = obj.javaClass.getField(fieldName).get(obj)
+            if (v is Boolean) return v
+        }
+        val cap = fieldName.replaceFirstChar { it.uppercase() }
+        runCatching {
+            val v = obj.javaClass.getMethod("get$cap").invoke(obj)
+            if (v is Boolean) return v
+        }
+        return false
+    }
+
+    private fun readIntField(obj: Any?, fieldName: String): Int {
+        if (obj == null) return 0
+        runCatching {
+            val v = obj.javaClass.getField(fieldName).get(obj)
+            if (v is Int) return v
+        }
+        val cap = fieldName.replaceFirstChar { it.uppercase() }
+        runCatching {
+            val v = obj.javaClass.getMethod("get$cap").invoke(obj)
+            if (v is Int) return v
+        }
+        return 0
+    }
+
+    fun findInPage(
+        query: String,
+        backwards: Boolean = false,
+        onResult: ((found: Boolean, current: Int, total: Int) -> Unit)? = null
+    ) {
+        if (query.isBlank() || url.value == "wolf://home") {
+            clearFindInPage()
+            return
+        }
+        runCatching {
+            val finder = session.javaClass.getMethod("getFinder").invoke(session) ?: return
+            val flags = if (backwards) {
+                runCatching {
+                    GeckoSession::class.java.getField("FINDER_FIND_BACKWARDS").getInt(null)
+                }.getOrDefault(1)
+            } else {
+                0
+            }
+            val result = finder.javaClass
+                .getMethod("find", String::class.java, Int::class.javaPrimitiveType)
+                .invoke(finder, query, flags)
+            if (onResult != null && result is GeckoResult<*>) {
+                @Suppress("UNCHECKED_CAST")
+                (result as GeckoResult<Any?>).accept(
+                    { fr ->
+                        val found = readBoolProperty(fr, "found")
+                        val current = readIntField(fr, "current")
+                        val total = readIntField(fr, "total")
+                        mainHandler.post { onResult(found, current, total) }
+                    },
+                    { mainHandler.post { onResult(false, 0, 0) } }
+                )
+            }
+        }
+    }
+
+    fun clearFindInPage() {
+        runCatching {
+            val finder = session.javaClass.getMethod("getFinder").invoke(session) ?: return
+            finder.javaClass.getMethod("clear").invoke(finder)
+        }
+    }
+
     private fun postPrompt(request: WebPromptRequest) {
         mainHandler.post {
             pendingPrompt.value?.dismiss()
@@ -360,6 +524,11 @@ class BrowserTab(
         return out
     }
 
+    fun markActive() {
+        lastActiveAt.value = System.currentTimeMillis()
+        isSleeping.value = false
+    }
+
     fun ensureOpened(runtime: GeckoRuntime, trackingProtection: Boolean) {
         session.settings.useTrackingProtection = trackingProtection
         if (!session.isOpen && (!openedByGecko || needsLazyLoad)) {
@@ -372,6 +541,7 @@ class BrowserTab(
     }
 
     fun ensureActivated(runtime: GeckoRuntime, trackingProtection: Boolean) {
+        markActive()
         ensureOpened(runtime, trackingProtection)
         if (session.isOpen) {
             session.setActive(true)
@@ -381,17 +551,32 @@ class BrowserTab(
     fun setBackgroundActive(keepAlive: Boolean) {
         if (session.isOpen) {
             session.setActive(keepAlive)
+            isSleeping.value = !keepAlive
+        }
+    }
+
+    fun sleepIfIdle(timeoutMinutes: Int, keepAliveDomains: Set<String>) {
+        if (timeoutMinutes <= 0 || !session.isOpen || url.value == "wolf://home") return
+        if (isUrlKeepAlive(url.value, keepAliveDomains)) return
+        val elapsedMs = System.currentTimeMillis() - lastActiveAt.value
+        if (elapsedMs >= timeoutMinutes * 60_000L) {
+            session.setActive(false)
+            isSleeping.value = true
         }
     }
 
     fun navigate(targetUrl: String, runtime: GeckoRuntime, trackingProtection: Boolean, homeTitle: String) {
         url.value = targetUrl
+        isSecurePage.value = targetUrl.startsWith("https://", true)
+        markActive()
         if (targetUrl == "wolf://home") {
             title.value = homeTitle
             isLoading.value = false
             canGoBack.value = false
             needsLazyLoad = false
             hasPainted.value = false
+            blockedTrackerCount.intValue = 0
+            blockedCategories.value = emptyMap()
             onStateChanged()
             return
         }
@@ -401,9 +586,10 @@ class BrowserTab(
         onStateChanged()
     }
 
-    fun toggleDesktopMode(runtime: GeckoRuntime, trackingProtection: Boolean) {
-        desktopMode.value = !desktopMode.value
-        session.settings.userAgentMode = if (desktopMode.value) {
+    fun setDesktopMode(enabled: Boolean, runtime: GeckoRuntime, trackingProtection: Boolean) {
+        if (desktopMode.value == enabled) return
+        desktopMode.value = enabled
+        session.settings.userAgentMode = if (enabled) {
             GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
         } else {
             GeckoSessionSettings.USER_AGENT_MODE_MOBILE
@@ -413,6 +599,10 @@ class BrowserTab(
             session.reload()
         }
         onStateChanged()
+    }
+
+    fun toggleDesktopMode(runtime: GeckoRuntime, trackingProtection: Boolean) {
+        setDesktopMode(!desktopMode.value, runtime, trackingProtection)
     }
 
     fun close() {

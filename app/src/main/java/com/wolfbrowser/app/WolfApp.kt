@@ -49,12 +49,96 @@ class WolfApp : Application() {
             invokeBoolSetter(builder, "automaticFontSizeAdjustment", false)
             invokeFloatSetter(builder, "fontSizeFactor", prefs.fontSizePercent / 100f)
 
-            return GeckoRuntime.create(appContext, builder.build())
+            val runtime = GeckoRuntime.create(appContext, builder.build())
+            applyRuntimePreferences(runtime, prefs)
+            return runtime
         }
 
         fun applyRuntimePreferences(runtime: GeckoRuntime, prefs: PreferencesStore) {
-            runCatching { runtime.settings.javaScriptEnabled = prefs.javascriptEnabled }
-            runCatching { runtime.settings.fontSizeFactor = prefs.fontSizePercent / 100f }
+            val settings = runtime.settings
+            runCatching { settings.javaScriptEnabled = prefs.javascriptEnabled }
+            runCatching { settings.fontSizeFactor = prefs.fontSizePercent / 100f }
+
+            val httpsVal = if (prefs.httpsOnlyMode) {
+                resolveStaticInt(
+                    GeckoRuntimeSettings::class.java,
+                    listOf("HTTPS_ONLY"),
+                    2
+                )
+            } else {
+                resolveStaticInt(
+                    GeckoRuntimeSettings::class.java,
+                    listOf("ALLOW_ALL"),
+                    0
+                )
+            }
+            invokeAnyIntSetter(settings, listOf("setAllowInsecureConnections", "allowInsecureConnections"), httpsVal)
+
+            val colorSchemeVal = if (prefs.forceDarkWeb) {
+                resolveStaticInt(
+                    GeckoRuntimeSettings::class.java,
+                    listOf("COLOR_SCHEME_DARK"),
+                    1
+                )
+            } else {
+                resolveStaticInt(
+                    GeckoRuntimeSettings::class.java,
+                    listOf("COLOR_SCHEME_SYSTEM"),
+                    -1
+                )
+            }
+            invokeAnyIntSetter(settings, listOf("setPreferredColorScheme", "preferredColorScheme"), colorSchemeVal)
+
+            invokeAnyBoolSetter(settings, listOf("setGlobalPrivacyControl", "globalPrivacyControl"), prefs.doNotTrack)
+            invokeAnyBoolSetter(settings, listOf("setCookieBannerMode", "cookieBannerMode"), prefs.cookieBannerBlock)
+
+            runCatching {
+                val cbSettings = settings.javaClass.getMethod("getContentBlocking").invoke(settings) ?: return@runCatching
+                val etpClass = runCatching { Class.forName("org.mozilla.geckoview.ContentBlocking\$EtpLevel") }.getOrNull()
+                val cookieClass = runCatching { Class.forName("org.mozilla.geckoview.ContentBlocking\$CookieBehavior") }.getOrNull()
+
+                val etpLevel = when {
+                    !prefs.trackingProtection -> resolveStaticInt(etpClass, listOf("NONE"), 0)
+                    prefs.strictTrackingMode -> resolveStaticInt(etpClass, listOf("STRICT"), 2)
+                    else -> resolveStaticInt(etpClass, listOf("DEFAULT"), 1)
+                }
+                invokeAnyIntSetter(cbSettings, listOf("setEnhancedTrackingProtectionLevel", "enhancedTrackingProtectionLevel"), etpLevel)
+
+                val cookieBehavior = when {
+                    prefs.strictTrackingMode -> resolveStaticInt(cookieClass, listOf("ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS", "ACCEPT_NON_TRACKERS", "ACCEPT_FIRST_PARTY"), 3)
+                    !prefs.thirdPartyCookies -> resolveStaticInt(cookieClass, listOf("ACCEPT_FIRST_PARTY", "ACCEPT_NON_TRACKERS"), 1)
+                    else -> resolveStaticInt(cookieClass, listOf("ACCEPT_ALL"), 0)
+                }
+                invokeAnyIntSetter(cbSettings, listOf("setCookieBehavior", "cookieBehavior"), cookieBehavior)
+            }.onFailure {
+                Log.w("WolfApp", "ContentBlocking ayari uygulanamadi: ${it.message}")
+            }
+
+            if (prefs.blockAutoplay) {
+                val blocked = resolveStaticInt(
+                    runCatching { Class.forName("org.mozilla.geckoview.GeckoSessionSettings") }.getOrNull(),
+                    listOf("AUTOPLAY_DEFAULT_BLOCKED"),
+                    1
+                )
+                invokeAnyIntSetter(settings, listOf("setAutoplayDefault", "autoplayDefault"), blocked)
+            } else {
+                val allowed = resolveStaticInt(
+                    runCatching { Class.forName("org.mozilla.geckoview.GeckoSessionSettings") }.getOrNull(),
+                    listOf("AUTOPLAY_DEFAULT_ALLOWED"),
+                    0
+                )
+                invokeAnyIntSetter(settings, listOf("setAutoplayDefault", "autoplayDefault"), allowed)
+            }
+        }
+
+        private fun resolveStaticInt(clazz: Class<*>?, names: List<String>, fallback: Int): Int {
+            if (clazz == null) return fallback
+            for (name in names) {
+                runCatching {
+                    return clazz.getField(name).getInt(null)
+                }
+            }
+            return fallback
         }
 
         private fun invokeBoolSetter(target: Any, name: String, value: Boolean) {
@@ -70,6 +154,26 @@ class WolfApp : Application() {
                 target.javaClass.getMethod(name, Float::class.javaPrimitiveType).invoke(target, value)
             }.onFailure {
                 Log.w("WolfApp", "Ayar uygulanamadi: $name (${it.message})")
+            }
+        }
+
+        private fun invokeAnyBoolSetter(target: Any, names: List<String>, value: Boolean) {
+            for (name in names) {
+                val ok = runCatching {
+                    target.javaClass.getMethod(name, Boolean::class.javaPrimitiveType).invoke(target, value)
+                    true
+                }.getOrDefault(false)
+                if (ok) return
+            }
+        }
+
+        private fun invokeAnyIntSetter(target: Any, names: List<String>, value: Int) {
+            for (name in names) {
+                val ok = runCatching {
+                    target.javaClass.getMethod(name, Int::class.javaPrimitiveType).invoke(target, value)
+                    true
+                }.getOrDefault(false)
+                if (ok) return
             }
         }
     }

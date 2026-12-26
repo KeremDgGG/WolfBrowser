@@ -20,7 +20,12 @@ data class CustomThemeColors(
     val bgHex: Long = 0xFF0A0F14,
     val surfaceHex: Long = 0xFF141E28,
     val accentHex: Long = 0xFFE63946,
-    val textHex: Long = 0xFFF1F5F9
+    val textHex: Long = 0xFFF1F5F9,
+    val toolbarHex: Long = 0xFF101922,
+    val secondaryAccentHex: Long = 0xFFD9B45A,
+    val borderHex: Long = 0xFF2D4356,
+    val cornerRadiusDp: Int = 18,
+    val dockAlphaPercent: Int = 96
 )
 
 enum class WolfThemeId(
@@ -80,7 +85,11 @@ data class WolfVisuals(
     val isAyYildiz: Boolean,
     val isPrivate: Boolean,
     val goldAccent: Color = Color(0xFFD9B45A),
-    val crimsonAccent: Color = Color(0xFFE30A17)
+    val crimsonAccent: Color = Color(0xFFE30A17),
+    val cornerRadiusDp: Int = 18,
+    val toolbarColor: Color? = null,
+    val borderColor: Color? = null,
+    val secondaryAccent: Color? = null
 )
 
 val LocalWolfVisuals = staticCompositionLocalOf {
@@ -98,6 +107,7 @@ val LocalWolfVisuals = staticCompositionLocalOf {
 private fun privateColorScheme(): ColorScheme = darkColorScheme(
     primary = Color(0xFFC084FC),
     onPrimary = Color(0xFF1E0B33),
+    secondary = Color(0xFFA78BFA),
     background = Color(0xFF0C0714),
     onBackground = Color(0xFFF3EBFF),
     surface = Color(0xFF160E24),
@@ -111,35 +121,42 @@ private fun buildCustomColorScheme(custom: CustomThemeColors): ColorScheme {
     val bg = Color(custom.bgHex)
     val surface = Color(custom.surfaceHex)
     val accent = Color(custom.accentHex)
+    val secondary = Color(custom.secondaryAccentHex)
+    val border = Color(custom.borderHex)
     val text = Color(custom.textHex)
     val isDark = bg.luminance() < 0.45f
     val onAccent = if (accent.luminance() > 0.5f) Color(0xFF0B0E12) else Color.White
+    val onSecondary = if (secondary.luminance() > 0.5f) Color(0xFF0B0E12) else Color.White
     val surfaceVar = if (isDark) surface.copy(alpha = 0.92f) else Color(0xFFEBE8E2)
     return if (isDark) {
         darkColorScheme(
             primary = accent,
             onPrimary = onAccent,
-            secondary = accent,
+            secondary = secondary,
+            onSecondary = onSecondary,
+            tertiary = secondary,
             background = bg,
             onBackground = text,
             surface = surface,
             onSurface = text,
             surfaceVariant = surfaceVar,
             onSurfaceVariant = text.copy(alpha = 0.72f),
-            outline = accent.copy(alpha = 0.42f)
+            outline = border
         )
     } else {
         lightColorScheme(
             primary = accent,
             onPrimary = onAccent,
-            secondary = accent,
+            secondary = secondary,
+            onSecondary = onSecondary,
+            tertiary = secondary,
             background = bg,
             onBackground = text,
             surface = surface,
             onSurface = text,
             surfaceVariant = surfaceVar,
-            onSurfaceVariant = text.copy(alpha = 0.7f),
-            outline = accent.copy(alpha = 0.35f)
+            onSurfaceVariant = text.copy(alpha = 0.70f),
+            outline = border
         )
     }
 }
@@ -265,11 +282,64 @@ fun WolfTheme(
     }
 
     val visuals = when {
-        isPrivateMode -> WolfVisuals(dockAlpha = 1f, borderAlpha = 0.55f, isDark = true, isGlass = false, isBozkurt = false, isAyYildiz = false, isPrivate = true)
-        themeId == WolfThemeId.FROSTED_GLASS -> WolfVisuals(dockAlpha = 0.86f, borderAlpha = 0.45f, isDark = true, isGlass = true, isBozkurt = false, isAyYildiz = false, isPrivate = false)
-        themeId == WolfThemeId.DAYLIGHT -> WolfVisuals(dockAlpha = 1f, borderAlpha = 0.55f, isDark = false, isGlass = false, isBozkurt = false, isAyYildiz = false, isPrivate = false)
-        themeId == WolfThemeId.AY_YILDIZ -> WolfVisuals(dockAlpha = 1f, borderAlpha = 0.55f, isDark = true, isGlass = false, isBozkurt = false, isAyYildiz = true, isPrivate = false)
-        else -> WolfVisuals(dockAlpha = 1f, borderAlpha = 0.45f, isDark = isDarkResolved, isGlass = false, isBozkurt = themeId == WolfThemeId.BOZKURT, isAyYildiz = false, isPrivate = false)
+        isPrivateMode -> WolfVisuals(
+            dockAlpha = 1f,
+            borderAlpha = 0.55f,
+            isDark = true,
+            isGlass = false,
+            isBozkurt = false,
+            isAyYildiz = false,
+            isPrivate = true
+        )
+        themeId == WolfThemeId.FROSTED_GLASS -> WolfVisuals(
+            dockAlpha = 0.84f,
+            borderAlpha = 0.45f,
+            isDark = true,
+            isGlass = true,
+            isBozkurt = false,
+            isAyYildiz = false,
+            isPrivate = false
+        )
+        themeId == WolfThemeId.CUSTOM -> WolfVisuals(
+            dockAlpha = customColors.dockAlphaPercent.coerceIn(60, 100) / 100f,
+            borderAlpha = 0.65f,
+            isDark = isDarkResolved,
+            isGlass = customColors.dockAlphaPercent < 95,
+            isBozkurt = false,
+            isAyYildiz = false,
+            isPrivate = false,
+            cornerRadiusDp = customColors.cornerRadiusDp.coerceIn(6, 28),
+            toolbarColor = Color(customColors.toolbarHex),
+            borderColor = Color(customColors.borderHex),
+            secondaryAccent = Color(customColors.secondaryAccentHex)
+        )
+        themeId == WolfThemeId.DAYLIGHT -> WolfVisuals(
+            dockAlpha = 1f,
+            borderAlpha = 0.55f,
+            isDark = false,
+            isGlass = false,
+            isBozkurt = false,
+            isAyYildiz = false,
+            isPrivate = false
+        )
+        themeId == WolfThemeId.AY_YILDIZ -> WolfVisuals(
+            dockAlpha = 1f,
+            borderAlpha = 0.55f,
+            isDark = true,
+            isGlass = false,
+            isBozkurt = false,
+            isAyYildiz = true,
+            isPrivate = false
+        )
+        else -> WolfVisuals(
+            dockAlpha = 1f,
+            borderAlpha = 0.45f,
+            isDark = isDarkResolved,
+            isGlass = false,
+            isBozkurt = themeId == WolfThemeId.BOZKURT,
+            isAyYildiz = false,
+            isPrivate = false
+        )
     }
 
     CompositionLocalProvider(LocalWolfVisuals provides visuals) {
