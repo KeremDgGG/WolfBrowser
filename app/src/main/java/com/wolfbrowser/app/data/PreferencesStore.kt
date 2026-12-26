@@ -5,6 +5,7 @@ import android.net.Uri
 import com.wolfbrowser.app.theme.CustomThemeColors
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 
 enum class SearchEngine(
     val id: String,
@@ -274,8 +275,8 @@ class PreferencesStore(context: Context) {
         set(value) { prefs.edit().putBoolean("block_autoplay", value).apply() }
 
     var tabSleepMinutes: Int
-        get() = prefs.getInt("tab_sleep_minutes", 0)
-        set(value) { prefs.edit().putInt("tab_sleep_minutes", value).apply() }
+        get() = prefs.getInt("tab_sleep_minutes", 0).coerceAtLeast(0)
+        set(value) { prefs.edit().putInt("tab_sleep_minutes", value.coerceAtLeast(0)).apply() }
 
     var defaultDesktopMode: Boolean
         get() = prefs.getBoolean("default_desktop_mode", false)
@@ -321,10 +322,12 @@ class PreferencesStore(context: Context) {
             buildList {
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
-                    val label = o.optString("label").trim()
-                    val tmpl = o.optString("queryTemplate").trim().ifBlank { o.optString("queryPrefix").trim() }
+                    val label = optNonNullString(o, "label").trim()
+                    val tmpl = optNonNullString(o, "queryTemplate").trim()
+                        .ifBlank { optNonNullString(o, "queryPrefix").trim() }
                     if (label.isNotEmpty() && tmpl.isNotEmpty()) {
-                        add(CustomSearchEngine(o.optString("id", label.lowercase()), label, tmpl))
+                        val id = optNonNullString(o, "id").trim().ifBlank { label.lowercase(Locale.ROOT) }
+                        add(CustomSearchEngine(id, label, tmpl))
                     }
                 }
             }
@@ -353,8 +356,8 @@ class PreferencesStore(context: Context) {
             val list = mutableListOf<QuickShortcut>()
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
-                val label = obj.optString("label").trim()
-                val url = obj.optString("url").trim()
+                val label = optNonNullString(obj, "label").trim()
+                val url = optNonNullString(obj, "url").trim()
                 if (label.isNotEmpty() && url.isNotEmpty()) {
                     list.add(
                         QuickShortcut(
@@ -399,7 +402,7 @@ class PreferencesStore(context: Context) {
         prefs.edit().putString("saved_tabs_json", root.toString()).apply()
     }
 
-    fun loadNormalTabs(): SavedTabsPayload {
+    fun loadNormalTabs(defaultTitle: String = "Yeni Sekme"): SavedTabsPayload {
         val raw = prefs.getString("saved_tabs_json", null) ?: return SavedTabsPayload(emptyList(), 0)
         return runCatching {
             val root = JSONObject(raw)
@@ -407,10 +410,10 @@ class PreferencesStore(context: Context) {
             val list = mutableListOf<SavedTabState>()
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
-                val url = obj.optString("url", "wolf://home").ifBlank { "wolf://home" }
-                val title = obj.optString("title", "Yeni Sekme").ifBlank { "Yeni Sekme" }
+                val url = optNonNullString(obj, "url").trim().ifBlank { "wolf://home" }
+                val title = optNonNullString(obj, "title").trim().ifBlank { defaultTitle }
                 val desktop = obj.optBoolean("desktop", false)
-                val gid = obj.optString("groupId", "").takeIf { it.isNotBlank() }
+                val gid = optNonNullString(obj, "groupId").trim().takeIf { it.isNotBlank() }
                 val ts = obj.optLong("lastActiveAt", System.currentTimeMillis())
                 list.add(SavedTabState(url, title, desktop, gid, ts))
             }
@@ -439,6 +442,7 @@ class PreferencesStore(context: Context) {
         put("download_mode", downloadMode.id)
         put("home_grid_columns", homeGridColumns)
         put("show_continue_card", showContinueCard)
+        put("show_shortcuts_expanded", showShortcutsExpanded)
         put("toolbar_position", toolbarPosition)
         put("show_tab_strip", showTabStrip)
         put("tab_strip_icons_only", tabStripIconsOnly)
@@ -489,7 +493,7 @@ class PreferencesStore(context: Context) {
     }
 
     fun importPrefsFromJson(o: JSONObject) {
-        if (o.has("theme_id")) themeId = o.optString("theme_id", "bozkurt")
+        if (o.has("theme_id") && !o.isNull("theme_id")) themeId = o.optString("theme_id", "bozkurt").ifBlank { "bozkurt" }
         if (o.has("custom_bg_hex")) customBgHex = o.optLong("custom_bg_hex", 0xFF0A0F14)
         if (o.has("custom_surface_hex")) customSurfaceHex = o.optLong("custom_surface_hex", 0xFF141E28)
         if (o.has("custom_accent_hex")) customAccentHex = o.optLong("custom_accent_hex", 0xFFE63946)
@@ -499,16 +503,19 @@ class PreferencesStore(context: Context) {
         if (o.has("custom_border_hex")) customBorderHex = o.optLong("custom_border_hex", 0xFF2D4356)
         if (o.has("custom_corner_radius_dp")) customCornerRadiusDp = o.optInt("custom_corner_radius_dp", 18)
         if (o.has("custom_dock_alpha_percent")) customDockAlphaPercent = o.optInt("custom_dock_alpha_percent", 96)
-        if (o.has("wallpaper_preset")) wallpaperPreset = o.optString("wallpaper_preset", "none")
+        if (o.has("wallpaper_preset") && !o.isNull("wallpaper_preset")) wallpaperPreset = o.optString("wallpaper_preset", "none").ifBlank { "none" }
         if (o.has("wallpaper_dim_percent")) wallpaperDimPercent = o.optInt("wallpaper_dim_percent", 45)
         if (o.has("wallpaper_blur_dp")) wallpaperBlurDp = o.optInt("wallpaper_blur_dp", 0)
-        if (o.has("app_language")) language = AppLanguage.fromId(o.optString("app_language"))
-        if (o.has("search_engine")) searchEngine = SearchEngine.fromId(o.optString("search_engine"))
-        if (o.has("active_custom_search_engine_id")) activeCustomSearchEngineId = o.optString("active_custom_search_engine_id", "")
-        if (o.has("download_mode")) downloadMode = DownloadMode.fromId(o.optString("download_mode"))
+        if (o.has("app_language") && !o.isNull("app_language")) language = AppLanguage.fromId(o.optString("app_language"))
+        if (o.has("search_engine") && !o.isNull("search_engine")) searchEngine = SearchEngine.fromId(o.optString("search_engine"))
+        if (o.has("active_custom_search_engine_id") && !o.isNull("active_custom_search_engine_id")) {
+            activeCustomSearchEngineId = o.optString("active_custom_search_engine_id", "")
+        }
+        if (o.has("download_mode") && !o.isNull("download_mode")) downloadMode = DownloadMode.fromId(o.optString("download_mode"))
         if (o.has("home_grid_columns")) homeGridColumns = o.optInt("home_grid_columns", 4)
         if (o.has("show_continue_card")) showContinueCard = o.optBoolean("show_continue_card", true)
-        if (o.has("toolbar_position")) toolbarPosition = o.optString("toolbar_position", "bottom")
+        if (o.has("show_shortcuts_expanded")) showShortcutsExpanded = o.optBoolean("show_shortcuts_expanded", false)
+        if (o.has("toolbar_position") && !o.isNull("toolbar_position")) toolbarPosition = o.optString("toolbar_position", "bottom")
         if (o.has("show_tab_strip")) showTabStrip = o.optBoolean("show_tab_strip", true)
         if (o.has("tab_strip_icons_only")) tabStripIconsOnly = o.optBoolean("tab_strip_icons_only", false)
         if (o.has("hide_status_bar")) hideStatusBar = o.optBoolean("hide_status_bar", false)
@@ -537,15 +544,17 @@ class PreferencesStore(context: Context) {
         if (o.has("show_app_link_icon")) showAppLinkIcon = o.optBoolean("show_app_link_icon", true)
         o.optJSONArray("keep_alive_domains")?.let { arr ->
             keepAliveDomains = buildSet {
-                for (i in 0 until arr.length()) add(arr.optString(i))
+                for (i in 0 until arr.length()) {
+                    if (!arr.isNull(i)) add(arr.optString(i))
+                }
             }
         }
         o.optJSONArray("quick_shortcuts")?.let { arr ->
             val list = buildList {
                 for (i in 0 until arr.length()) {
                     val item = arr.optJSONObject(i) ?: continue
-                    val l = item.optString("label").trim()
-                    val u = item.optString("url").trim()
+                    val l = optNonNullString(item, "label").trim()
+                    val u = optNonNullString(item, "url").trim()
                     if (l.isNotEmpty() && u.isNotEmpty()) {
                         add(QuickShortcut(l, u, item.optLong("accent", 0xFF1DBFE0), item.optBoolean("pinned", true)))
                     }
@@ -557,16 +566,21 @@ class PreferencesStore(context: Context) {
             val list = buildList {
                 for (i in 0 until arr.length()) {
                     val item = arr.optJSONObject(i) ?: continue
-                    val l = item.optString("label").trim()
-                    val q = item.optString("queryTemplate").trim()
+                    val l = optNonNullString(item, "label").trim()
+                    val q = optNonNullString(item, "queryTemplate").trim()
+                        .ifBlank { optNonNullString(item, "queryPrefix").trim() }
                     if (l.isNotEmpty() && q.isNotEmpty()) {
-                        add(CustomSearchEngine(item.optString("id", l.lowercase()), l, q))
+                        val id = optNonNullString(item, "id").trim().ifBlank { l.lowercase(Locale.ROOT) }
+                        add(CustomSearchEngine(id, l, q))
                     }
                 }
             }
             saveCustomSearchEngines(list)
         }
     }
+
+    private fun optNonNullString(obj: JSONObject, key: String): String =
+        if (!obj.has(key) || obj.isNull(key)) "" else obj.optString(key, "")
 }
 
 fun normalizeAddressInput(raw: String, engine: SearchEngine): String =
@@ -587,11 +601,27 @@ fun normalizeAddressWithCustom(
     ) {
         return text
     }
-    val looksLikeHost = !text.contains(' ') && (
-        text.contains('.') || text.equals("localhost", true) || text.startsWith("localhost:")
+    val isLocalHost = text.equals("localhost", ignoreCase = true) ||
+        text.startsWith("localhost:", ignoreCase = true) ||
+        text.startsWith("localhost/", ignoreCase = true) ||
+        text.equals("127.0.0.1", ignoreCase = true) ||
+        text.startsWith("127.0.0.1:") ||
+        text.startsWith("127.0.0.1/")
+    val isIpv4Host = Regex("""^\d{1,3}(\.\d{1,3}){3}(:\d{1,5})?(/.*)?$""").matches(text)
+    val authority = text.substringBefore('/').substringBefore('?').substringBefore('#')
+    val looksLikeHost = text.none { it.isWhitespace() } && (
+        isLocalHost ||
+        isIpv4Host ||
+        (authority.contains('.') &&
+            !authority.startsWith('.') &&
+            !authority.endsWith('.') &&
+            !authority.contains("..") &&
+            !authority.contains('@') &&
+            authority.any { it.isLetter() })
     )
     return if (looksLikeHost) {
-        "https://$text"
+        val scheme = if (isLocalHost || isIpv4Host) "http://" else "https://"
+        "$scheme$text"
     } else if (customEngine != null) {
         customEngine.buildSearchUrl(text)
     } else {
@@ -603,18 +633,26 @@ fun extractHostLabel(url: String, placeholder: String = "Ara veya site adresi ya
     if (url == "wolf://home") return placeholder
     return runCatching {
         val uri = Uri.parse(url)
-        val host = uri.host?.removePrefix("www.")
+        val rawHost = uri.host
+        val host = rawHost?.let {
+            if (it.startsWith("www.", ignoreCase = true)) it.substring(4) else it
+        }
         if (!host.isNullOrBlank()) host else url
     }.getOrDefault(url)
 }
 
 fun normalizeDomain(input: String): String {
-    val trimmed = input.trim().lowercase()
+    val trimmed = input.trim().lowercase(Locale.ROOT)
     if (trimmed.isBlank()) return ""
     val candidate = if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
         runCatching { Uri.parse(trimmed).host.orEmpty() }.getOrDefault(trimmed)
     } else {
-        trimmed.substringBefore('/').substringBefore('?').substringBefore(':')
+        trimmed
+            .substringBefore('/')
+            .substringBefore('?')
+            .substringBefore('#')
+            .substringAfterLast('@')
+            .substringBefore(':')
     }
     return candidate.removePrefix("www.").trim('.')
 }
