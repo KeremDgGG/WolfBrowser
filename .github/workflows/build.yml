@@ -49,18 +49,96 @@ jobs:
           fi
           echo "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > wolf-release.jks
 
-      - name: Resolve GeckoView version
+      - name: Resolve compatible GeckoView version
         run: |
           GECKO_VER=$(grep '^geckoVersion=' gradle.properties | cut -d'=' -f2 | tr -d '[:space:]')
-          if [ -z "$GECKO_VER" ] || [ "$GECKO_VER" = "AUTO" ]; then
-            GECKO_VER=$(curl -fsSL https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-arm64-v8a/maven-metadata.xml | python3 -c "import sys, xml.etree.ElementTree as ET; r=ET.fromstring(sys.stdin.read()); print(r.findtext('./versioning/release') or r.findtext('./versioning/latest') or '')")
+          if [ -n "$GECKO_VER" ] && [ "$GECKO_VER" != "AUTO" ]; then
+            echo "Sabit GeckoView surumu kullaniliyor: $GECKO_VER"
+            echo "GECKO_VER=$GECKO_VER" >> "$GITHUB_ENV"
+            exit 0
           fi
-          echo "Kullanilan GeckoView surumu: $GECKO_VER"
-          if [ -z "$GECKO_VER" ]; then
-            echo "HATA: GeckoView surumu alinamadi."
+
+          cat <<'PY' > /tmp/list_gv.py
+          import re, urllib.request, xml.etree.ElementTree as ET
+          url = "https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-arm64-v8a/maven-metadata.xml"
+          data = urllib.request.urlopen(url, timeout=30).read()
+          root = ET.fromstring(data)
+          latest_by_major = {}
+          for el in root.iter():
+              if el.tag.split("}")[-1] != "version":
+                  continue
+              v = (el.text or "").strip()
+              if re.fullmatch(r"\d+\.\d+\.\d+", v):
+                  t = tuple(int(p) for p in v.split("."))
+                  major = t[0]
+                  if major >= 120:
+                      if major not in latest_by_major or t > latest_by_major[major][0]:
+                          latest_by_major[major] = (t, v)
+          for major in sorted(latest_by_major.keys(), reverse=True)[:25]:
+              print(latest_by_major[major][1])
+          PY
+
+          cat <<'PY' > /tmp/check_gv_aar.py
+          import re, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              name = "META-INF/com/android/build/gradle/aar-metadata.properties"
+              if name not in z.namelist():
+                  sys.exit(0)
+              text = z.read(name).decode("utf-8", errors="ignore")
+          props = {}
+          for line in text.splitlines():
+              line = line.strip()
+              if "=" in line and not line.startswith("#"):
+                  k, v = line.split("=", 1)
+                  props[k.strip()] = v.strip()
+          m = re.match(r"\d+", props.get("minCompileSdk", "0"))
+          min_sdk = int(m.group(0)) if m else 0
+          agp_raw = props.get("minAndroidGradlePluginVersion", "0.0.0")
+          nums = [int(n) for n in re.findall(r"\d+", agp_raw)[:3]]
+          nums += [0] * max(0, 3 - len(nums))
+          min_agp = tuple(nums)
+          print(f"  aar-metadata -> minCompileSdk={min_sdk}, minAGP={agp_raw}")
+          sys.exit(0 if (min_sdk <= 36 and min_agp <= (8, 9, 1)) else 1)
+          PY
+
+          python3 /tmp/list_gv.py > /tmp/gecko_candidates.txt
+          SELECTED=""
+
+          while IFS= read -r CANDIDATE; do
+            [ -z "$CANDIDATE" ] && continue
+            echo "Kontrol ediliyor: $CANDIDATE"
+            AAR_URL="https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-arm64-v8a/${CANDIDATE}/geckoview-arm64-v8a-${CANDIDATE}.aar"
+            rm -f /tmp/gv.aar
+            if ! curl -fsSL "$AAR_URL" -o /tmp/gv.aar; then
+              echo "  Indirilemedi, atlaniyor."
+              continue
+            fi
+            if ! python3 /tmp/check_gv_aar.py /tmp/gv.aar; then
+              rm -f /tmp/gv.aar
+              continue
+            fi
+            rm -f /tmp/gv.aar
+
+            echo "  Gradle AAR metadata dogrulaniyor: $CANDIDATE"
+            if gradle :app:checkReleaseAarMetadata --no-daemon -PgeckoVersion="$CANDIDATE" > /tmp/aar_check.log 2>&1; then
+              SELECTED="$CANDIDATE"
+              echo "Secilen uyumlu GeckoView surumu: $SELECTED"
+              break
+            else
+              echo "  Uyumsuz bagimlilik bulundu: $CANDIDATE"
+              tail -n 20 /tmp/aar_check.log
+              if ! grep -q "checkReleaseAarMetadata" /tmp/aar_check.log; then
+                cat /tmp/aar_check.log
+                exit 1
+              fi
+            fi
+          done < /tmp/gecko_candidates.txt
+
+          if [ -z "$SELECTED" ]; then
+            echo "HATA: compileSdk 36 ve AGP 8.9.1 ile uyumlu GeckoView surumu bulunamadi."
             exit 1
           fi
-          echo "GECKO_VER=$GECKO_VER" >> "$GITHUB_ENV"
+          echo "GECKO_VER=$SELECTED" >> "$GITHUB_ENV"
 
       - name: Build signed release APK
         env:
