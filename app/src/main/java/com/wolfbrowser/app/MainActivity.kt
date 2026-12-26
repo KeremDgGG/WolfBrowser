@@ -35,6 +35,7 @@ import com.wolfbrowser.app.ui.WolfBrowserScreen
 import com.wolfbrowser.app.ui.WolfSettingsScreen
 import com.wolfbrowser.app.update.AppUpdater
 import com.wolfbrowser.app.update.UpdateState
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.StorageController
@@ -170,7 +171,8 @@ class MainActivity : ComponentActivity() {
                     },
                     onStateChanged = {
                         if (!isPriv) persistNormalTabs()
-                    }
+                    },
+                    isTurkishProvider = { activeStrings.isTurkish }
                 )
                 tabs.add(created)
                 tabsRef.add(created)
@@ -273,13 +275,37 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            LaunchedEffect(activeTab.id, keepAliveDomains, tabs.size) {
-                tabs.forEach { tab ->
-                    if (tab.id != activeTab.id) {
-                        tab.setBackgroundActive(isUrlKeepAlive(tab.url.value, keepAliveDomains))
-                    }
+            var previousActiveTabId by remember { mutableStateOf("") }
+            LaunchedEffect(activeTab.id, keepAliveDomains, tabSleepMinutes, tabs.size) {
+                val prevId = previousActiveTabId
+                if (prevId.isNotEmpty() && prevId != activeTab.id) {
+                    tabs.firstOrNull { it.id == prevId }?.markActive()
                 }
+                previousActiveTabId = activeTab.id
+                activeTab.markActive()
                 if (!isPrivateMode) persistNormalTabs()
+
+                if (tabSleepMinutes <= 0) {
+                    tabs.forEach { tab ->
+                        if (tab.id != activeTab.id && tab.isSleeping.value && tab.url.value != "wolf://home") {
+                            tab.setBackgroundActive(true)
+                        }
+                    }
+                    return@LaunchedEffect
+                }
+
+                while (true) {
+                    tabs.forEach { tab ->
+                        if (tab.id != activeTab.id && tab.url.value != "wolf://home") {
+                            if (isUrlKeepAlive(tab.url.value, keepAliveDomains)) {
+                                if (tab.isSleeping.value) tab.setBackgroundActive(true)
+                            } else {
+                                tab.sleepIfIdle(tabSleepMinutes, keepAliveDomains)
+                            }
+                        }
+                    }
+                    delay(60_000L)
+                }
             }
 
             LaunchedEffect(Unit) {
@@ -470,6 +496,7 @@ class MainActivity : ComponentActivity() {
                             trackingProtection = enabled
                             prefs.trackingProtection = enabled
                             tabs.forEach { it.session.settings.useTrackingProtection = enabled }
+                            WolfApp.applyRuntimePreferences(runtime, prefs)
                         },
                         onUpdateKeepAliveDomains = { updated ->
                             keepAliveDomains = updated
@@ -511,22 +538,27 @@ class MainActivity : ComponentActivity() {
                         },
                         onOpenFirefoxStore = openFirefoxStore,
                         onCheckUpdates = {
-                            scope.launch {
-                                updateState = UpdateState.Checking
-                                updateState = AppUpdater.checkLatestRelease()
+                            if (updateState !is UpdateState.Checking && updateState !is UpdateState.Downloading) {
+                                scope.launch {
+                                    updateState = UpdateState.Checking
+                                    updateState = AppUpdater.checkLatestRelease()
+                                }
                             }
                         },
                         onDownloadUpdate = { info ->
-                            scope.launch {
-                                updateState = UpdateState.Downloading(0, info)
-                                val result = AppUpdater.downloadApk(this@MainActivity, info) { pct ->
-                                    updateState = UpdateState.Downloading(pct, info)
-                                }
-                                result.onSuccess { file ->
-                                    updateState = UpdateState.ReadyToInstall(file, info)
-                                    AppUpdater.installApk(this@MainActivity, file)
-                                }.onFailure { err ->
-                                    updateState = UpdateState.Error(err.localizedMessage ?: "Download failed")
+                            if (updateState !is UpdateState.Downloading) {
+                                scope.launch {
+                                    updateState = UpdateState.Downloading(0, info)
+                                    val result = AppUpdater.downloadApk(this@MainActivity, info) { pct ->
+                                        updateState = UpdateState.Downloading(pct, info)
+                                    }
+                                    result.onSuccess { file ->
+                                        updateState = UpdateState.ReadyToInstall(file, info)
+                                        AppUpdater.installApk(this@MainActivity, file)
+                                    }.onFailure { err ->
+                                        val fallback = if (activeStrings.isTurkish) "İndirme başarısız" else "Download failed"
+                                        updateState = UpdateState.Error(err.localizedMessage ?: fallback)
+                                    }
                                 }
                             }
                         },
@@ -542,6 +574,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         if (isFinishing) {
+            if (::prefs.isInitialized && ::runtime.isInitialized && prefs.clearOnExit) {
+                runCatching {
+                    runtime.storageController.clearData(StorageController.ClearFlags.ALL)
+                }
+            }
             extensionManagerRef?.closePopup()
             tabsRef.toList().forEach { it.close() }
             tabsRef.clear()
