@@ -1,0 +1,3644 @@
+===== app\src\main\java\com\wolfbrowser\app\MainActivity.kt =====
+package com.wolfbrowser.app
+
+import android.app.KeyguardManager
+import android.content.Context
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.CancellationSignal
+import android.view.WindowManager
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import com.wolfbrowser.app.browser.BrowserTab
+import com.wolfbrowser.app.browser.DownloadHelper
+import com.wolfbrowser.app.browser.ExtensionManager
+import com.wolfbrowser.app.browser.FaviconManager
+import com.wolfbrowser.app.browser.TabPreviewStore
+import com.wolfbrowser.app.data.BackupManager
+import com.wolfbrowser.app.data.BookmarkEntry
+import com.wolfbrowser.app.data.BookmarksStore
+import com.wolfbrowser.app.data.ClosedTabEntry
+import com.wolfbrowser.app.data.CustomSearchEngine
+import com.wolfbrowser.app.data.HistoryEntry
+import com.wolfbrowser.app.data.HistoryStore
+import com.wolfbrowser.app.data.PreferencesStore
+import com.wolfbrowser.app.data.RecentlyClosedStore
+import com.wolfbrowser.app.data.SavedTabState
+import com.wolfbrowser.app.data.SitePermissionOverride
+import com.wolfbrowser.app.data.SiteSettingsStore
+import com.wolfbrowser.app.data.TabGroup
+import com.wolfbrowser.app.data.TabGroupStore
+import com.wolfbrowser.app.data.VisitCounterStore
+import com.wolfbrowser.app.data.WolfStrings
+import com.wolfbrowser.app.data.isUrlKeepAlive
+import com.wolfbrowser.app.data.normalizeDomain
+import com.wolfbrowser.app.data.resolveWolfStrings
+import com.wolfbrowser.app.theme.WolfTheme
+import com.wolfbrowser.app.theme.WolfThemeId
+import com.wolfbrowser.app.ui.WolfBrowserScreen
+import com.wolfbrowser.app.ui.WolfSettingsScreen
+import com.wolfbrowser.app.update.AppUpdater
+import com.wolfbrowser.app.update.UpdateState
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.StorageController
+import java.io.File
+import java.io.FileOutputStream
+
+class MainActivity : ComponentActivity() {
+    private lateinit var runtime: GeckoRuntime
+    private lateinit var prefs: PreferencesStore
+    private lateinit var downloadHelper: DownloadHelper
+    private val tabsRef = mutableListOf<BrowserTab>()
+    private var extensionManagerRef: ExtensionManager? = null
+    private var pendingAuthSuccess: (() -> Unit)? = null
+
+    @Volatile
+    private lateinit var activeStrings: WolfStrings
+
+    private val legacyCredentialLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val action = pendingAuthSuccess
+        pendingAuthSuccess = null
+        if (result.resultCode == RESULT_OK) {
+            action?.invoke()
+        }
+    }
+
+    private fun requestPrivateUnlock(title: String, onUnlocked: () -> Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bm = getSystemService(Context.BIOMETRIC_SERVICE) as? BiometricManager
+            val authenticators = BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                BiometricManager.Authenticators.DEVICE_CREDENTIAL
+            if (bm == null || bm.canAuthenticate(authenticators) != BiometricManager.BIOMETRIC_SUCCESS) {
+                onUnlocked()
+                return
+            }
+            runCatching {
+                val prompt = BiometricPrompt.Builder(this)
+                    .setTitle(title)
+                    .setAllowedAuthenticators(authenticators)
+                    .build()
+                prompt.authenticate(
+                    CancellationSignal(),
+                    ContextCompat.getMainExecutor(this),
+                    object : BiometricPrompt.AuthenticationCallback() {
+                        override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
+                            onUnlocked()
+                        }
+                    }
+                )
+            }.onFailure { onUnlocked() }
+        } else {
+            val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+            if (km == null || !km.isDeviceSecure) {
+                onUnlocked()
+                return
+            }
+            @Suppress("DEPRECATION")
+            val intent = km.createConfirmDeviceCredentialIntent(title, null)
+            if (intent == null) {
+                onUnlocked()
+                return
+            }
+            pendingAuthSuccess = onUnlocked
+            legacyCredentialLauncher.launch(intent)
+        }
+    }
+
+    private fun applyExtraRuntimePrefs() {
+        runCatching {
+            val settings = runtime.settings
+            val rClass = Class.forName("org.mozilla.geckoview.GeckoRuntimeSettings")
+            val darkConst = rClass.getField("COLOR_SCHEME_DARK").getInt(null)
+            val systemConst = rClass.getField("COLOR_SCHEME_SYSTEM").getInt(null)
+            settings.javaClass
+                .getMethod("setPreferredColorScheme", Int::class.javaPrimitiveType)
+                .invoke(settings, if (prefs.forceDarkWeb) darkConst else systemConst)
+        }
+        runCatching {
+            val cb = runtime.settings.javaClass.getMethod("getContentBlocking").invoke(runtime.settings) ?: return@runCatching
+            val behaviorClass = Class.forName("org.mozilla.geckoview.ContentBlocking\$CookieBehavior")
+            val targetField = when {
+                !prefs.thirdPartyCookies -> "ACCEPT_FIRST_PARTY"
+                prefs.strictTrackingMode -> "ACCEPT_NON_TRACKERS"
+                else -> "ACCEPT_ALL"
+            }
+            val code = behaviorClass.getField(targetField).getInt(null)
+            cb.javaClass.getMethod("setCookieBehavior", Int::class.javaPrimitiveType).invoke(cb, code)
+        }
+        runCatching {
+            val cb = runtime.settings.javaClass.getMethod("getContentBlocking").invoke(runtime.settings) ?: return@runCatching
+            val modeClass = Class.forName("org.mozilla.geckoview.ContentBlocking\$CBCookieBannerMode")
+            val fieldName = if (prefs.cookieBannerBlock) "COOKIE_BANNER_MODE_REJECT" else "COOKIE_BANNER_MODE_DISABLED"
+            val code = modeClass.getField(fieldName).getInt(null)
+            cb.javaClass.getMethod("setCookieBannerMode", Int::class.javaPrimitiveType).invoke(cb, code)
+        }
+    }
+
+    private fun copyWallpaperToInternal(uri: Uri): String? = runCatching {
+        val outFile = File(filesDir, "wolf_home_wallpaper.img")
+        contentResolver.openInputStream(uri)?.use { inp ->
+            FileOutputStream(outFile).use { out ->
+                inp.copyTo(out, bufferSize = 32 * 1024)
+            }
+        } ?: return null
+        outFile.absolutePath
+    }.getOrNull()
+
+    private fun deleteInternalWallpaper(path: String) {
+        if (path.isNotBlank() && path.startsWith(filesDir.absolutePath)) {
+            runCatching { File(path).delete() }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        runtime = WolfApp.getRuntime(this)
+        prefs = PreferencesStore(this)
+        activeStrings = resolveWolfStrings(prefs.language)
+        downloadHelper = DownloadHelper(this) { activeStrings }
+        applyExtraRuntimePrefs()
+
+        setContent {
+            val scope = rememberCoroutineScope()
+            var language by remember { mutableStateOf(prefs.language) }
+            val s = remember(language) {
+                resolveWolfStrings(language).also { activeStrings = it }
+            }
+
+            var themeId by remember { mutableStateOf(WolfThemeId.fromId(prefs.themeId)) }
+            var customThemeColors by remember { mutableStateOf(prefs.loadCustomTheme()) }
+            var wallpaperUri by remember { mutableStateOf(prefs.wallpaperUri) }
+            var wallpaperPreset by remember { mutableStateOf(prefs.wallpaperPreset) }
+            var wallpaperDimPercent by remember { mutableIntStateOf(prefs.wallpaperDimPercent) }
+            var wallpaperBlurDp by remember { mutableIntStateOf(prefs.wallpaperBlurDp) }
+            var homeGridColumns by remember { mutableIntStateOf(prefs.homeGridColumns) }
+            var showContinueCard by remember { mutableStateOf(prefs.showContinueCard) }
+            var showShortcutsExpanded by remember { mutableStateOf(prefs.showShortcutsExpanded) }
+            var toolbarPosition by remember { mutableStateOf(prefs.toolbarPosition) }
+            var showTabStrip by remember { mutableStateOf(prefs.showTabStrip) }
+            var tabStripIconsOnly by remember { mutableStateOf(prefs.tabStripIconsOnly) }
+            var hideStatusBar by remember { mutableStateOf(prefs.hideStatusBar) }
+            var swipeToolbarSwitchesTabs by remember { mutableStateOf(prefs.swipeToolbarSwitchesTabs) }
+            var pullToRefreshEnabled by remember { mutableStateOf(prefs.pullToRefreshEnabled) }
+            var reverseSuggestions by remember { mutableStateOf(prefs.reverseSuggestions) }
+            var doubleBackToExit by remember { mutableStateOf(prefs.doubleBackToExit) }
+            var backgroundAudio by remember { mutableStateOf(prefs.backgroundAudio) }
+            var forceDarkWeb by remember { mutableStateOf(prefs.forceDarkWeb) }
+            var nightFilterPercent by remember { mutableIntStateOf(prefs.nightFilterPercent) }
+            var biometricPrivateLock by remember { mutableStateOf(prefs.biometricPrivateLock) }
+            var cookieBannerBlock by remember { mutableStateOf(prefs.cookieBannerBlock) }
+            var thirdPartyCookies by remember { mutableStateOf(prefs.thirdPartyCookies) }
+            var tabGroupsEnabled by remember { mutableStateOf(prefs.tabGroupsEnabled) }
+
+            var bookmarks by remember { mutableStateOf(BookmarksStore.load(this@MainActivity)) }
+            var tabGroups by remember { mutableStateOf(TabGroupStore.load(this@MainActivity)) }
+            var history by remember { mutableStateOf(HistoryStore.load(this@MainActivity)) }
+            var recentlyClosed by remember { mutableStateOf(RecentlyClosedStore.load(this@MainActivity)) }
+            var visitStats by remember { mutableStateOf(VisitCounterStore.load(this@MainActivity)) }
+            var siteOverrides by remember { mutableStateOf(SiteSettingsStore.load(this@MainActivity)) }
+
+            var strictTrackingMode by remember { mutableStateOf(prefs.strictTrackingMode) }
+            var httpsOnlyMode by remember { mutableStateOf(prefs.httpsOnlyMode) }
+            var doNotTrack by remember { mutableStateOf(prefs.doNotTrack) }
+            var clearOnExit by remember { mutableStateOf(prefs.clearOnExit) }
+            var blockAutoplay by remember { mutableStateOf(prefs.blockAutoplay) }
+            var tabSleepMinutes by remember { mutableIntStateOf(prefs.tabSleepMinutes) }
+            var fontSizePercent by remember { mutableIntStateOf(prefs.fontSizePercent) }
+            var searchEngine by remember { mutableStateOf(prefs.searchEngine) }
+            var customSearchEngines by remember { mutableStateOf(prefs.loadCustomSearchEngines()) }
+            var activeCustomSearchEngineId by remember { mutableStateOf(prefs.activeCustomSearchEngineId) }
+            var shortcuts by remember { mutableStateOf(prefs.loadShortcuts()) }
+            var defaultDesktopMode by remember { mutableStateOf(prefs.defaultDesktopMode) }
+            var javascriptEnabled by remember { mutableStateOf(prefs.javascriptEnabled) }
+            var downloadMode by remember { mutableStateOf(prefs.downloadMode) }
+            var showAppLinkIcon by remember { mutableStateOf(prefs.showAppLinkIcon) }
+            var securePrivateMode by remember { mutableStateOf(prefs.securePrivateMode) }
+            var trackingProtection by remember { mutableStateOf(prefs.trackingProtection) }
+            var keepAliveDomains by remember { mutableStateOf(prefs.keepAliveDomains) }
+
+            var isPrivateMode by remember { mutableStateOf(false) }
+            var showSettingsScreen by remember { mutableStateOf(false) }
+            var openExtensionsTrigger by remember { mutableIntStateOf(0) }
+            var updateState by remember { mutableStateOf<UpdateState>(UpdateState.Idle) }
+            var settingsBanner by remember { mutableStateOf<String?>(null) }
+            var lastBackPressMs by remember { mutableLongStateOf(0L) }
+
+            val tabs = remember { mutableStateListOf<BrowserTab>() }
+            var activeNormalTabId by remember { mutableStateOf("") }
+            var activePrivateTabId by remember { mutableStateOf("") }
+
+            val activeCustomSearchEngine = remember(customSearchEngines, activeCustomSearchEngineId) {
+                customSearchEngines.firstOrNull { it.id == activeCustomSearchEngineId }
+            }
+
+            val showFeedback: (String) -> Unit = { msg ->
+                if (showSettingsScreen) {
+                    settingsBanner = msg
+                } else {
+                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                }
+            }
+
+            val persistNormalTabs: () -> Unit = {
+                val normal = tabs.filter { !it.isPrivate }
+                val idx = normal.indexOfFirst { it.id == activeNormalTabId }.coerceAtLeast(0)
+                prefs.saveNormalTabs(
+                    tabs = normal.map {
+                        SavedTabState(
+                            url = it.url.value,
+                            title = it.title.value,
+                            desktopMode = it.desktopMode.value,
+                            groupId = it.groupId.value,
+                            lastActiveAt = it.lastActiveAt.value
+                        )
+                    },
+                    activeIndex = idx
+                )
+            }
+
+            val applySiteOverrideToTab: (BrowserTab, String) -> Unit = { tab, targetUrl ->
+                val ov = SiteSettingsStore.forUrl(siteOverrides, targetUrl)
+                val targetDesktop = ov?.desktopMode ?: tab.desktopMode.value
+                val targetTracking = ov?.trackingProtection ?: trackingProtection
+                tab.session.settings.useTrackingProtection = targetTracking
+                if (targetDesktop != tab.desktopMode.value) {
+                    tab.desktopMode.value = targetDesktop
+                    tab.session.settings.userAgentMode = if (targetDesktop) {
+                        GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+                    } else {
+                        GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+                    }
+                }
+            }
+
+            val activeSessionHolder = remember { arrayOfNulls<GeckoSession>(1) }
+
+            val importBookmarksLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument()
+            ) { uri: Uri? ->
+                if (uri == null) return@rememberLauncherForActivityResult
+                runCatching {
+                    val content = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                    val parsed = BookmarksStore.importFromContent(content)
+                    val (merged, addedCount) = BookmarksStore.merge(bookmarks, parsed)
+                    bookmarks = merged
+                    BookmarksStore.save(this@MainActivity, merged)
+                    FaviconManager.preloadUrls(this@MainActivity, merged.map { it.url })
+                    val msg = if (s.isTurkish) "$addedCount yeni yer imi içe aktarıldı" else "Imported $addedCount bookmarks"
+                    showFeedback(msg)
+                }.onFailure {
+                    showFeedback(if (s.isTurkish) "Yer imi dosyası okunamadı." else "Could not read bookmarks file.")
+                }
+            }
+
+            val exportHtmlLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.CreateDocument("text/html")
+            ) { uri: Uri? ->
+                if (uri == null) return@rememberLauncherForActivityResult
+                runCatching {
+                    contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use {
+                        it.write(BookmarksStore.exportNetscapeHtml(bookmarks))
+                    } ?: error("stream null")
+                    showFeedback(if (s.isTurkish) "Yer imleri HTML olarak kaydedildi." else "Bookmarks exported as HTML.")
+                }.onFailure {
+                    showFeedback(if (s.isTurkish) "HTML dışa aktarılamadı." else "HTML export failed.")
+                }
+            }
+
+            val exportJsonLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.CreateDocument("application/json")
+            ) { uri: Uri? ->
+                if (uri == null) return@rememberLauncherForActivityResult
+                runCatching {
+                    contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use {
+                        it.write(BookmarksStore.exportJson(bookmarks))
+                    } ?: error("stream null")
+                    showFeedback(if (s.isTurkish) "Yer imleri JSON olarak kaydedildi." else "Bookmarks exported as JSON.")
+                }.onFailure {
+                    showFeedback(if (s.isTurkish) "JSON dışa aktarılamadı." else "JSON export failed.")
+                }
+            }
+
+            val wallpaperPickerLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument()
+            ) { uri: Uri? ->
+                if (uri == null) return@rememberLauncherForActivityResult
+                val savedPath = copyWallpaperToInternal(uri)
+                if (savedPath != null) {
+                    wallpaperUri = savedPath
+                    prefs.wallpaperUri = savedPath
+                    showFeedback(if (s.isTurkish) "Duvar kağıdı ayarlandı." else "Wallpaper updated.")
+                } else {
+                    showFeedback(if (s.isTurkish) "Görsel okunamadı." else "Could not read image.")
+                }
+            }
+
+            val reloadAllFromPrefs: () -> Unit = {
+                language = prefs.language
+                themeId = WolfThemeId.fromId(prefs.themeId)
+                customThemeColors = prefs.loadCustomTheme()
+                wallpaperUri = prefs.wallpaperUri
+                wallpaperPreset = prefs.wallpaperPreset
+                wallpaperDimPercent = prefs.wallpaperDimPercent
+                wallpaperBlurDp = prefs.wallpaperBlurDp
+                homeGridColumns = prefs.homeGridColumns
+                showContinueCard = prefs.showContinueCard
+                showShortcutsExpanded = prefs.showShortcutsExpanded
+                toolbarPosition = prefs.toolbarPosition
+                showTabStrip = prefs.showTabStrip
+                tabStripIconsOnly = prefs.tabStripIconsOnly
+                hideStatusBar = prefs.hideStatusBar
+                swipeToolbarSwitchesTabs = prefs.swipeToolbarSwitchesTabs
+                pullToRefreshEnabled = prefs.pullToRefreshEnabled
+                reverseSuggestions = prefs.reverseSuggestions
+                doubleBackToExit = prefs.doubleBackToExit
+                backgroundAudio = prefs.backgroundAudio
+                forceDarkWeb = prefs.forceDarkWeb
+                nightFilterPercent = prefs.nightFilterPercent
+                biometricPrivateLock = prefs.biometricPrivateLock
+                cookieBannerBlock = prefs.cookieBannerBlock
+                thirdPartyCookies = prefs.thirdPartyCookies
+                tabGroupsEnabled = prefs.tabGroupsEnabled
+                fontSizePercent = prefs.fontSizePercent
+                searchEngine = prefs.searchEngine
+                customSearchEngines = prefs.loadCustomSearchEngines()
+                activeCustomSearchEngineId = prefs.activeCustomSearchEngineId
+                shortcuts = prefs.loadShortcuts()
+                defaultDesktopMode = prefs.defaultDesktopMode
+                javascriptEnabled = prefs.javascriptEnabled
+                strictTrackingMode = prefs.strictTrackingMode
+                httpsOnlyMode = prefs.httpsOnlyMode
+                doNotTrack = prefs.doNotTrack
+                clearOnExit = prefs.clearOnExit
+                blockAutoplay = prefs.blockAutoplay
+                tabSleepMinutes = prefs.tabSleepMinutes
+                downloadMode = prefs.downloadMode
+                showAppLinkIcon = prefs.showAppLinkIcon
+                securePrivateMode = prefs.securePrivateMode
+                trackingProtection = prefs.trackingProtection
+                keepAliveDomains = prefs.keepAliveDomains
+                bookmarks = BookmarksStore.load(this@MainActivity)
+                tabGroups = TabGroupStore.load(this@MainActivity)
+                siteOverrides = SiteSettingsStore.load(this@MainActivity)
+                tabs.forEach { tab ->
+                    val ov = SiteSettingsStore.forUrl(siteOverrides, tab.url.value)
+                    tab.session.settings.useTrackingProtection = ov?.trackingProtection ?: trackingProtection
+                }
+                WolfApp.applyRuntimePreferences(runtime, prefs)
+                applyExtraRuntimePrefs()
+            }
+
+            val exportFullBackupLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.CreateDocument("application/json")
+            ) { uri: Uri? ->
+                if (uri == null) return@rememberLauncherForActivityResult
+                runCatching {
+                    val json = BackupManager.exportFullJson(this@MainActivity, prefs)
+                    contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use {
+                        it.write(json)
+                    } ?: error("stream null")
+                    showFeedback(if (s.isTurkish) "Tam yedek dışa aktarıldı." else "Full backup exported.")
+                }.onFailure {
+                    showFeedback(if (s.isTurkish) "Tam yedek oluşturulamadı." else "Full backup failed.")
+                }
+            }
+
+            val importFullBackupLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument()
+            ) { uri: Uri? ->
+                if (uri == null) return@rememberLauncherForActivityResult
+                val raw = runCatching {
+                    contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                }.getOrDefault("")
+                if (raw.isBlank()) {
+                    showFeedback(if (s.isTurkish) "Yedek dosyası boş." else "Backup file is empty.")
+                    return@rememberLauncherForActivityResult
+                }
+                BackupManager.importFullJson(this@MainActivity, prefs, raw)
+                    .onSuccess { count ->
+                        reloadAllFromPrefs()
+                        FaviconManager.preloadUrls(this@MainActivity, shortcuts.map { it.url } + bookmarks.map { it.url })
+                        showFeedback(if (s.isTurkish) "$count bölüm geri yüklendi." else "Restored $count sections.")
+                    }
+                    .onFailure {
+                        showFeedback(if (s.isTurkish) "Yedek dosyası geçersiz." else "Invalid backup file.")
+                    }
+            }
+
+            lateinit var createTab: (Boolean, Boolean, String, String, Boolean, String?, Boolean) -> BrowserTab
+            val closeTab: (String) -> Unit = { targetId ->
+                val idx = tabs.indexOfFirst { it.id == targetId }
+                if (idx >= 0) {
+                    val removed = tabs[idx]
+                    val wasPrivate = removed.isPrivate
+                    if (!wasPrivate && removed.url.value != "wolf://home") {
+                        recentlyClosed = RecentlyClosedStore.push(
+                            this@MainActivity,
+                            removed.title.value,
+                            removed.url.value,
+                            removed.desktopMode.value
+                        )
+                    }
+                    tabs.removeAt(idx)
+                    tabsRef.remove(removed)
+                    TabPreviewStore.remove(this@MainActivity, targetId)
+                    removed.close()
+
+                    val sameMode = tabs.filter { it.isPrivate == wasPrivate }
+                    if (wasPrivate) {
+                        if (sameMode.isEmpty()) {
+                            activePrivateTabId = ""
+                            if (isPrivateMode) isPrivateMode = false
+                        } else if (activePrivateTabId == targetId) {
+                            activePrivateTabId = sameMode.last().id
+                        }
+                    } else {
+                        if (sameMode.isEmpty()) {
+                            val fresh = createTab(false, false, "wolf://home", activeStrings.newTab, defaultDesktopMode, null, true)
+                            activeNormalTabId = fresh.id
+                        } else if (activeNormalTabId == targetId) {
+                            activeNormalTabId = sameMode.last().id
+                        }
+                        persistNormalTabs()
+                    }
+                }
+            }
+
+            createTab = { isPriv, openedByGecko, initUrl, initTitle, desktop, initGroupId, shouldPersist ->
+                val ov = SiteSettingsStore.forUrl(siteOverrides, initUrl)
+                val effectiveDesktop = ov?.desktopMode ?: desktop
+                val effectiveTracking = ov?.trackingProtection ?: trackingProtection
+                val created = BrowserTab(
+                    isPrivate = isPriv,
+                    initialUrl = initUrl,
+                    initialTitle = initTitle,
+                    initialDesktopMode = effectiveDesktop,
+                    openedByGecko = openedByGecko,
+                    trackingProtection = effectiveTracking,
+                    initialGroupId = initGroupId,
+                    onNewSessionRequested = { priv ->
+                        val child = createTab(
+                            priv,
+                            true,
+                            "wolf://home",
+                            if (priv) activeStrings.privateTab else activeStrings.newTab,
+                            defaultDesktopMode,
+                            null,
+                            false
+                        )
+                        if (priv) {
+                            activePrivateTabId = child.id
+                            isPrivateMode = true
+                        } else {
+                            activeNormalTabId = child.id
+                            isPrivateMode = false
+                            persistNormalTabs()
+                        }
+                        child
+                    },
+                    onCloseRequested = closeTab,
+                    onExtensionDownloadRequested = { xpiUrl ->
+                        runOnUiThread {
+                            extensionManagerRef?.installFromUrl(xpiUrl)
+                        }
+                    },
+                    onDownloadRequested = { response, referer ->
+                        runOnUiThread {
+                            downloadHelper.handleIncoming(response, referer, downloadMode)
+                        }
+                    },
+                    onStateChanged = {
+                        if (!isPriv) persistNormalTabs()
+                    },
+                    onPageVisited = { visitedUrl, visitedTitle ->
+                        FaviconManager.requestIcon(this@MainActivity, visitedUrl, persist = !isPriv)
+                        if (!isPriv) {
+                            history = HistoryStore.recordVisit(this@MainActivity, visitedUrl, visitedTitle)
+                            visitStats = VisitCounterStore.recordVisit(this@MainActivity, visitedUrl, visitedTitle)
+                        }
+                    },
+                    onTitleReady = { pageUrl, pageTitle ->
+                        FaviconManager.requestIcon(this@MainActivity, pageUrl, persist = !isPriv)
+                        if (!isPriv) {
+                            val first = history.firstOrNull()
+                            if (first != null && first.url.equals(pageUrl, ignoreCase = true) && first.title != pageTitle) {
+                                history = HistoryStore.recordVisit(this@MainActivity, pageUrl, pageTitle)
+                            }
+                        }
+                    },
+                    isTurkishProvider = { activeStrings.isTurkish }
+                )
+                tabs.add(created)
+                tabsRef.add(created)
+                if (!isPriv && shouldPersist) persistNormalTabs()
+                created
+            }
+
+            LaunchedEffect(Unit) {
+                if (tabs.isEmpty()) {
+                    val restored = prefs.loadNormalTabs(activeStrings.newTab)
+                    val validGroupIds = tabGroups.mapTo(mutableSetOf()) { it.id }
+                    if (restored.tabs.isNotEmpty()) {
+                        restored.tabs.forEach { st ->
+                            val safeGid = st.groupId?.takeIf { it in validGroupIds }
+                            val t = createTab(false, false, st.url, st.title, st.desktopMode, safeGid, false)
+                            t.lastActiveAt.value = st.lastActiveAt
+                        }
+                        activeNormalTabId = tabs.getOrNull(restored.activeIndex)?.id ?: tabs.first().id
+                        persistNormalTabs()
+                    } else {
+                        val fresh = createTab(false, false, "wolf://home", activeStrings.newTab, defaultDesktopMode, null, false)
+                        activeNormalTabId = fresh.id
+                        persistNormalTabs()
+                    }
+                    TabPreviewStore.loadFromDisk(this@MainActivity, tabs.filter { !it.isPrivate }.map { it.id })
+                    TabPreviewStore.prune(this@MainActivity, tabs.mapTo(mutableSetOf()) { it.id })
+                    FaviconManager.preloadUrls(
+                        this@MainActivity,
+                        shortcuts.map { it.url } + bookmarks.map { it.url } + tabs.map { it.url.value }
+                    )
+                }
+            }
+
+            val performSwitchMode: (Boolean) -> Unit = { targetPrivate ->
+                if (targetPrivate) {
+                    val existingPriv = tabs.filter { it.isPrivate }
+                    if (existingPriv.isEmpty()) {
+                        val freshPriv = createTab(true, false, "wolf://home", activeStrings.privateTab, defaultDesktopMode, null, false)
+                        activePrivateTabId = freshPriv.id
+                    } else if (existingPriv.none { it.id == activePrivateTabId }) {
+                        activePrivateTabId = existingPriv.last().id
+                    }
+                    isPrivateMode = true
+                } else {
+                    val existingNormal = tabs.filter { !it.isPrivate }
+                    if (existingNormal.isEmpty()) {
+                        val freshNormal = createTab(false, false, "wolf://home", activeStrings.newTab, defaultDesktopMode, null, true)
+                        activeNormalTabId = freshNormal.id
+                    } else if (existingNormal.none { it.id == activeNormalTabId }) {
+                        activeNormalTabId = existingNormal.last().id
+                    }
+                    isPrivateMode = false
+                }
+            }
+
+            val switchMode: (Boolean) -> Unit = { targetPrivate ->
+                if (targetPrivate && !isPrivateMode && biometricPrivateLock) {
+                    requestPrivateUnlock(s.privateMode) { performSwitchMode(true) }
+                } else {
+                    performSwitchMode(targetPrivate)
+                }
+            }
+
+            val extensionManager = remember {
+                ExtensionManager(
+                    context = this@MainActivity,
+                    runtime = runtime,
+                    stringsProvider = { activeStrings },
+                    isPrivateProvider = { isPrivateMode },
+                    activeSessionProvider = { activeSessionHolder[0] },
+                    onOpenTabUrl = { extUrl, makeActive ->
+                        val isBlank = extUrl.isBlank() || extUrl == "wolf://home"
+                        val targetUrl = if (isBlank) "wolf://home" else extUrl
+                        val created = createTab(
+                            isPrivateMode,
+                            !isBlank,
+                            targetUrl,
+                            if (isPrivateMode) activeStrings.privateTab else activeStrings.newTab,
+                            defaultDesktopMode,
+                            null,
+                            false
+                        )
+                        if (isBlank) {
+                            created.ensureOpened(runtime, trackingProtection)
+                        }
+                        if (makeActive) {
+                            if (isPrivateMode) activePrivateTabId = created.id
+                            else activeNormalTabId = created.id
+                        }
+                        if (!isPrivateMode) persistNormalTabs()
+                        created.session
+                    }
+                ).also { extensionManagerRef = it }
+            }
+
+            val xpiPicker = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument()
+            ) { uri ->
+                if (uri != null) {
+                    extensionManager.installFromLocalUri(uri)
+                }
+            }
+
+            val visibleTabs = tabs.filter { it.isPrivate == isPrivateMode }
+            val desiredId = if (isPrivateMode) activePrivateTabId else activeNormalTabId
+            val activeTab = visibleTabs.firstOrNull { it.id == desiredId }
+                ?: visibleTabs.firstOrNull()
+                ?: tabs.firstOrNull()
+
+            SideEffect {
+                activeSessionHolder[0] = activeTab?.session
+            }
+            LaunchedEffect(activeTab?.id, activeTab?.session) {
+                extensionManager.onActiveSessionChanged(activeTab?.session)
+            }
+
+            LaunchedEffect(hideStatusBar) {
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                if (hideStatusBar) {
+                    controller.hide(WindowInsetsCompat.Type.statusBars())
+                } else {
+                    controller.show(WindowInsetsCompat.Type.statusBars())
+                }
+            }
+
+            val openFirefoxStore: () -> Unit = {
+                val currentTab = activeTab
+                if (currentTab != null) {
+                    showSettingsScreen = false
+                    val storeUrl = if (s.isTurkish) {
+                        "https://addons.mozilla.org/tr/android/"
+                    } else {
+                        "https://addons.mozilla.org/en-US/android/"
+                    }
+                    if (currentTab.url.value == "wolf://home") {
+                        currentTab.navigate(storeUrl, runtime, trackingProtection, if (isPrivateMode) s.privateTab else s.newTab)
+                    } else {
+                        val created = createTab(isPrivateMode, false, storeUrl, "Firefox Add-ons", false, null, false)
+                        created.ensureOpened(runtime, trackingProtection)
+                        if (isPrivateMode) activePrivateTabId = created.id
+                        else {
+                            activeNormalTabId = created.id
+                            persistNormalTabs()
+                        }
+                    }
+                }
+            }
+
+            LaunchedEffect(isPrivateMode, securePrivateMode) {
+                if (isPrivateMode && securePrivateMode) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
+
+            var previousActiveTabId by remember { mutableStateOf("") }
+            LaunchedEffect(activeTab?.id, keepAliveDomains, tabSleepMinutes, backgroundAudio, tabs.size) {
+                val currentTab = activeTab ?: return@LaunchedEffect
+                val prevId = previousActiveTabId
+                if (prevId.isNotEmpty() && prevId != currentTab.id) {
+                    tabs.firstOrNull { it.id == prevId }?.let { prevTab ->
+                        prevTab.markActive()
+                        if (!backgroundAudio && prevTab.url.value != "wolf://home" && !isUrlKeepAlive(prevTab.url.value, keepAliveDomains)) {
+                            prevTab.setBackgroundActive(false)
+                        }
+                    }
+                }
+                previousActiveTabId = currentTab.id
+                currentTab.markActive()
+                if (!isPrivateMode) persistNormalTabs()
+
+                if (tabSleepMinutes <= 0) {
+                    if (backgroundAudio) {
+                        tabs.forEach { tab ->
+                            if (tab.id != currentTab.id && tab.isSleeping.value && tab.url.value != "wolf://home") {
+                                tab.setBackgroundActive(true)
+                            }
+                        }
+                    }
+                    return@LaunchedEffect
+                }
+
+                while (true) {
+                    tabs.forEach { tab ->
+                        if (tab.id != currentTab.id && tab.url.value != "wolf://home") {
+                            if (isUrlKeepAlive(tab.url.value, keepAliveDomains)) {
+                                if (tab.isSleeping.value) tab.setBackgroundActive(true)
+                            } else {
+                                tab.sleepIfIdle(tabSleepMinutes, keepAliveDomains)
+                            }
+                        }
+                    }
+                    delay(60_000L)
+                }
+            }
+
+            LaunchedEffect(Unit) {
+                val check = AppUpdater.checkLatestRelease()
+                if (check is UpdateState.Available) {
+                    updateState = check
+                }
+            }
+
+            BackHandler(enabled = !showSettingsScreen && doubleBackToExit) {
+                val now = System.currentTimeMillis()
+                if (now - lastBackPressMs < 2000L) {
+                    finish()
+                } else {
+                    lastBackPressMs = now
+                    Toast.makeText(
+                        this@MainActivity,
+                        if (s.isTurkish) "Çıkmak için tekrar geri basın" else "Press back again to exit",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+
+            val openUrlInTab: (String, Boolean, Boolean) -> Unit = { targetUrl, inNewTab, priv ->
+                val doOpen: () -> Unit = {
+                    if (inNewTab || activeTab == null) {
+                        val created = createTab(
+                            priv,
+                            false,
+                            "wolf://home",
+                            if (priv) activeStrings.privateTab else activeStrings.newTab,
+                            defaultDesktopMode,
+                            null,
+                            false
+                        )
+                        if (priv) {
+                            activePrivateTabId = created.id
+                            isPrivateMode = true
+                        } else {
+                            activeNormalTabId = created.id
+                            isPrivateMode = false
+                        }
+                        applySiteOverrideToTab(created, targetUrl)
+                        created.navigate(targetUrl, runtime, SiteSettingsStore.forUrl(siteOverrides, targetUrl)?.trackingProtection ?: trackingProtection, if (priv) s.privateTab else s.newTab)
+                        if (!priv) persistNormalTabs()
+                    } else {
+                        applySiteOverrideToTab(activeTab, targetUrl)
+                        activeTab.navigate(targetUrl, runtime, SiteSettingsStore.forUrl(siteOverrides, targetUrl)?.trackingProtection ?: trackingProtection, if (isPrivateMode) s.privateTab else s.newTab)
+                    }
+                }
+                if (priv && !isPrivateMode && biometricPrivateLock) {
+                    requestPrivateUnlock(s.privateMode, doOpen)
+                } else {
+                    doOpen()
+                }
+            }
+
+            val toggleBookmarkCurrent: () -> Unit = {
+                val cur = activeTab
+                if (cur != null && cur.url.value != "wolf://home") {
+                    val exists = bookmarks.firstOrNull { it.url.equals(cur.url.value, ignoreCase = true) }
+                    if (exists != null) {
+                        val updated = bookmarks.filterNot { it.id == exists.id }
+                        bookmarks = updated
+                        BookmarksStore.save(this@MainActivity, updated)
+                        showFeedback(s.bookmarkRemoved)
+                    } else {
+                        val entry = BookmarkEntry(title = cur.title.value.ifBlank { cur.url.value }, url = cur.url.value)
+                        val (merged, _) = BookmarksStore.merge(bookmarks, listOf(entry))
+                        bookmarks = merged
+                        BookmarksStore.save(this@MainActivity, merged)
+                        FaviconManager.requestIcon(this@MainActivity, cur.url.value, persist = !cur.isPrivate)
+                        showFeedback(s.bookmarkAdded)
+                    }
+                }
+            }
+
+            val updateGroups: (List<TabGroup>) -> Unit = { next ->
+                tabGroups = next
+                TabGroupStore.save(this@MainActivity, next)
+            }
+
+            val createGroup: (String, Long, List<String>) -> Unit = { name, colorHex, tabIds ->
+                val cleanName = name.trim().ifBlank {
+                    if (s.isTurkish) "Grup ${tabGroups.size + 1}" else "Group ${tabGroups.size + 1}"
+                }
+                val newGroup = TabGroup(name = cleanName, colorHex = colorHex)
+                updateGroups(tabGroups + newGroup)
+                tabIds.forEach { tid ->
+                    tabs.firstOrNull { it.id == tid }?.groupId?.value = newGroup.id
+                }
+                persistNormalTabs()
+            }
+
+            val assignTabToGroup: (String, String?) -> Unit = { tabId, groupId ->
+                tabs.firstOrNull { it.id == tabId }?.groupId?.value = groupId
+                persistNormalTabs()
+            }
+
+            val deleteGroup: (String, Boolean) -> Unit = { groupId, closeTabs ->
+                val members = tabs.filter { it.groupId.value == groupId }.toList()
+                if (closeTabs) {
+                    members.forEach { closeTab(it.id) }
+                } else {
+                    members.forEach { it.groupId.value = null }
+                }
+                updateGroups(tabGroups.filterNot { it.id == groupId })
+                persistNormalTabs()
+            }
+
+            val restoreClosedTab: (ClosedTabEntry) -> Unit = { entry ->
+                recentlyClosed = RecentlyClosedStore.removeById(this@MainActivity, entry.id)
+                val restored = createTab(false, false, entry.url, entry.title, entry.desktopMode, null, true)
+                activeNormalTabId = restored.id
+                isPrivateMode = false
+                persistNormalTabs()
+            }
+
+            val handleBurnData: (Boolean, Boolean, Boolean) -> Unit = { closeTabsFlag, clearHistoryFlag, clearCacheFlag ->
+                if (clearCacheFlag) {
+                    runCatching { runtime.storageController.clearData(StorageController.ClearFlags.ALL) }
+                    TabPreviewStore.clearAll(this@MainActivity)
+                }
+                if (clearHistoryFlag) {
+                    HistoryStore.clear(this@MainActivity)
+                    RecentlyClosedStore.clear(this@MainActivity)
+                    VisitCounterStore.clear(this@MainActivity)
+                    history = emptyList()
+                    recentlyClosed = emptyList()
+                    visitStats = emptyList()
+                }
+                if (closeTabsFlag) {
+                    val toClose = tabs.toList()
+                    toClose.forEach { t ->
+                        tabs.remove(t)
+                        tabsRef.remove(t)
+                        TabPreviewStore.remove(this@MainActivity, t.id)
+                        t.close()
+                    }
+                    activePrivateTabId = ""
+                    isPrivateMode = false
+                    val fresh = createTab(false, false, "wolf://home", activeStrings.newTab, defaultDesktopMode, null, true)
+                    activeNormalTabId = fresh.id
+                    persistNormalTabs()
+                }
+                showFeedback(s.clearDataDone)
+            }
+
+            val upsertSiteOverride: (SitePermissionOverride) -> Unit = { ov ->
+                val updated = SiteSettingsStore.upsert(this@MainActivity, ov)
+                siteOverrides = updated
+                val cur = activeTab
+                if (cur != null && cur.url.value != "wolf://home") {
+                    val cleanCur = normalizeDomain(cur.url.value)
+                    val cleanOv = normalizeDomain(ov.domain)
+                    if (cleanCur == cleanOv || cleanCur.endsWith(".$cleanOv")) {
+                        cur.session.settings.useTrackingProtection = ov.trackingProtection ?: trackingProtection
+                        val desiredDesktop = ov.desktopMode ?: defaultDesktopMode
+                        if (desiredDesktop != cur.desktopMode.value) {
+                            cur.setDesktopMode(desiredDesktop, runtime, ov.trackingProtection ?: trackingProtection)
+                        } else {
+                            cur.session.reload()
+                        }
+                    }
+                }
+            }
+
+            WolfTheme(themeId = themeId, isPrivateMode = isPrivateMode, customColors = customThemeColors) {
+                val currentActiveTab = activeTab
+                if (currentActiveTab == null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.background)
+                    )
+                } else {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        WolfBrowserScreen(
+                            s = s,
+                            runtime = runtime,
+                            allTabs = tabs,
+                            visibleTabs = visibleTabs,
+                            activeTab = currentActiveTab,
+                            tabGroups = tabGroups,
+                            isPrivateMode = isPrivateMode,
+                            searchEngine = searchEngine,
+                            activeCustomSearchEngine = activeCustomSearchEngine,
+                            shortcuts = shortcuts,
+                            visitStats = visitStats,
+                            bookmarks = bookmarks,
+                            history = history,
+                            recentlyClosed = recentlyClosed,
+                            siteOverrides = siteOverrides,
+                            showAppLinkIcon = showAppLinkIcon,
+                            trackingProtection = trackingProtection,
+                            keepAliveDomains = keepAliveDomains,
+                            wallpaperUri = wallpaperUri,
+                            wallpaperPreset = wallpaperPreset,
+                            wallpaperDimPercent = wallpaperDimPercent,
+                            wallpaperBlurDp = wallpaperBlurDp,
+                            homeGridColumns = homeGridColumns,
+                            showContinueCard = showContinueCard,
+                            showShortcutsExpanded = showShortcutsExpanded,
+                            toolbarPosition = toolbarPosition,
+                            showTabStrip = showTabStrip,
+                            tabStripIconsOnly = tabStripIconsOnly,
+                            swipeToolbarSwitchesTabs = swipeToolbarSwitchesTabs,
+                            reverseSuggestions = reverseSuggestions,
+                            tabGroupsEnabled = tabGroupsEnabled,
+                            extensionManager = extensionManager,
+                            downloadHelper = downloadHelper,
+                            updateState = updateState,
+                            openExtensionsTrigger = openExtensionsTrigger,
+                            isSettingsOpen = showSettingsScreen,
+                            onTogglePrivateMode = switchMode,
+                            onSelectTab = { id ->
+                                val picked = tabs.firstOrNull { it.id == id }
+                                if (picked != null) {
+                                    if (picked.isPrivate) {
+                                        if (!isPrivateMode && biometricPrivateLock) {
+                                            requestPrivateUnlock(s.privateMode) {
+                                                activePrivateTabId = id
+                                                isPrivateMode = true
+                                            }
+                                        } else {
+                                            activePrivateTabId = id
+                                            isPrivateMode = true
+                                        }
+                                    } else {
+                                        activeNormalTabId = id
+                                        isPrivateMode = false
+                                        persistNormalTabs()
+                                    }
+                                }
+                            },
+                            onNewTab = { priv ->
+                                val doCreate: () -> Unit = {
+                                    val created = createTab(
+                                        priv,
+                                        false,
+                                        "wolf://home",
+                                        if (priv) activeStrings.privateTab else activeStrings.newTab,
+                                        defaultDesktopMode,
+                                        null,
+                                        false
+                                    )
+                                    if (priv) {
+                                        activePrivateTabId = created.id
+                                        isPrivateMode = true
+                                    } else {
+                                        activeNormalTabId = created.id
+                                        isPrivateMode = false
+                                        persistNormalTabs()
+                                    }
+                                }
+                                if (priv && !isPrivateMode && biometricPrivateLock) {
+                                    requestPrivateUnlock(s.privateMode, doCreate)
+                                } else {
+                                    doCreate()
+                                }
+                            },
+                            onOpenUrlInTab = openUrlInTab,
+                            onCloseTab = closeTab,
+                            onClearPrivateTabs = {
+                                val toRemove = tabs.filter { it.isPrivate }.toList()
+                                toRemove.forEach { tab ->
+                                    tabs.remove(tab)
+                                    tabsRef.remove(tab)
+                                    TabPreviewStore.remove(this@MainActivity, tab.id)
+                                    tab.close()
+                                }
+                                activePrivateTabId = ""
+                                isPrivateMode = false
+                            },
+                            onCreateGroup = createGroup,
+                            onUpdateGroup = { updated ->
+                                updateGroups(tabGroups.map { if (it.id == updated.id) updated else it })
+                            },
+                            onDeleteGroup = deleteGroup,
+                            onAssignTabToGroup = assignTabToGroup,
+                            onRestoreClosedTab = restoreClosedTab,
+                            onClearRecentlyClosed = {
+                                RecentlyClosedStore.clear(this@MainActivity)
+                                recentlyClosed = emptyList()
+                            },
+                            onToggleBookmarkCurrent = toggleBookmarkCurrent,
+                            onDeleteBookmark = { item ->
+                                val updated = bookmarks.filterNot { it.id == item.id }
+                                bookmarks = updated
+                                BookmarksStore.save(this@MainActivity, updated)
+                            },
+                            onImportBookmarksClick = {
+                                importBookmarksLauncher.launch(arrayOf("text/html", "application/json", "*/*"))
+                            },
+                            onExportBookmarksHtmlClick = {
+                                exportHtmlLauncher.launch("wolf_bookmarks.html")
+                            },
+                            onExportBookmarksJsonClick = {
+                                exportJsonLauncher.launch("wolf_bookmarks.json")
+                            },
+                            onDeleteHistoryItem = { item ->
+                                history = HistoryStore.deleteById(this@MainActivity, item.id)
+                            },
+                            onClearHistory = {
+                                HistoryStore.clear(this@MainActivity)
+                                history = emptyList()
+                                showFeedback(s.clearDataDone)
+                            },
+                            onUpdateShortcuts = { updated ->
+                                shortcuts = updated
+                                prefs.saveShortcuts(updated)
+                                FaviconManager.preloadUrls(this@MainActivity, updated.map { it.url })
+                            },
+                            onToggleShowShortcutsExpanded = { v ->
+                                showShortcutsExpanded = v
+                                prefs.showShortcutsExpanded = v
+                            },
+                            onUpsertSiteOverride = upsertSiteOverride,
+                            onBurnData = handleBurnData,
+                            onNotify = showFeedback,
+                            onOpenSettings = {
+                                settingsBanner = null
+                                showSettingsScreen = true
+                            },
+                            onOpenFirefoxStore = openFirefoxStore,
+                            onPickLocalXpi = {
+                                xpiPicker.launch(arrayOf("application/x-xpinstall", "application/octet-stream", "*/*"))
+                            }
+                        )
+
+                        if (showSettingsScreen) {
+                            WolfSettingsScreen(
+                                s = s,
+                                currentUrl = currentActiveTab.url.value,
+                                currentTitle = currentActiveTab.title.value,
+                                language = language,
+                                themeId = themeId,
+                                customThemeColors = customThemeColors,
+                                onUpdateCustomTheme = { updated ->
+                                    customThemeColors = updated
+                                    prefs.saveCustomTheme(updated)
+                                },
+                                wallpaperUri = wallpaperUri,
+                                wallpaperPreset = wallpaperPreset,
+                                wallpaperDimPercent = wallpaperDimPercent,
+                                wallpaperBlurDp = wallpaperBlurDp,
+                                onPickWallpaper = { wallpaperPickerLauncher.launch(arrayOf("image/*")) },
+                                onClearWallpaper = {
+                                    deleteInternalWallpaper(wallpaperUri)
+                                    wallpaperUri = ""
+                                    prefs.wallpaperUri = ""
+                                },
+                                onSelectWallpaperPreset = { preset ->
+                                    wallpaperPreset = preset
+                                    prefs.wallpaperPreset = preset
+                                },
+                                onChangeWallpaperDim = { pct ->
+                                    wallpaperDimPercent = pct
+                                    prefs.wallpaperDimPercent = pct
+                                },
+                                onChangeWallpaperBlur = { dp ->
+                                    wallpaperBlurDp = dp
+                                    prefs.wallpaperBlurDp = dp
+                                },
+                                homeGridColumns = homeGridColumns,
+                                onSelectHomeGridColumns = { cols ->
+                                    homeGridColumns = cols
+                                    prefs.homeGridColumns = cols
+                                },
+                                showContinueCard = showContinueCard,
+                                onToggleShowContinueCard = { v ->
+                                    showContinueCard = v
+                                    prefs.showContinueCard = v
+                                },
+                                toolbarPosition = toolbarPosition,
+                                onSelectToolbarPosition = { pos ->
+                                    toolbarPosition = pos
+                                    prefs.toolbarPosition = pos
+                                },
+                                showTabStrip = showTabStrip,
+                                onToggleShowTabStrip = { v ->
+                                    showTabStrip = v
+                                    prefs.showTabStrip = v
+                                },
+                                tabStripIconsOnly = tabStripIconsOnly,
+                                onToggleTabStripIconsOnly = { v ->
+                                    tabStripIconsOnly = v
+                                    prefs.tabStripIconsOnly = v
+                                },
+                                hideStatusBar = hideStatusBar,
+                                onToggleHideStatusBar = { v ->
+                                    hideStatusBar = v
+                                    prefs.hideStatusBar = v
+                                },
+                                swipeToolbarSwitchesTabs = swipeToolbarSwitchesTabs,
+                                onToggleSwipeToolbarSwitchesTabs = { v ->
+                                    swipeToolbarSwitchesTabs = v
+                                    prefs.swipeToolbarSwitchesTabs = v
+                                },
+                                pullToRefreshEnabled = pullToRefreshEnabled,
+                                onTogglePullToRefresh = { v ->
+                                    pullToRefreshEnabled = v
+                                    prefs.pullToRefreshEnabled = v
+                                },
+                                reverseSuggestions = reverseSuggestions,
+                                onToggleReverseSuggestions = { v ->
+                                    reverseSuggestions = v
+                                    prefs.reverseSuggestions = v
+                                },
+                                doubleBackToExit = doubleBackToExit,
+                                onToggleDoubleBackToExit = { v ->
+                                    doubleBackToExit = v
+                                    prefs.doubleBackToExit = v
+                                },
+                                backgroundAudio = backgroundAudio,
+                                onToggleBackgroundAudio = { v ->
+                                    backgroundAudio = v
+                                    prefs.backgroundAudio = v
+                                },
+                                forceDarkWeb = forceDarkWeb,
+                                onToggleForceDarkWeb = { v ->
+                                    forceDarkWeb = v
+                                    prefs.forceDarkWeb = v
+                                    applyExtraRuntimePrefs()
+                                },
+                                nightFilterPercent = nightFilterPercent,
+                                onChangeNightFilter = { v ->
+                                    nightFilterPercent = v
+                                    prefs.nightFilterPercent = v
+                                },
+                                biometricPrivateLock = biometricPrivateLock,
+                                onToggleBiometricPrivateLock = { v ->
+                                    biometricPrivateLock = v
+                                    prefs.biometricPrivateLock = v
+                                },
+                                cookieBannerBlock = cookieBannerBlock,
+                                onToggleCookieBannerBlock = { v ->
+                                    cookieBannerBlock = v
+                                    prefs.cookieBannerBlock = v
+                                    applyExtraRuntimePrefs()
+                                },
+                                thirdPartyCookies = thirdPartyCookies,
+                                onToggleThirdPartyCookies = { v ->
+                                    thirdPartyCookies = v
+                                    prefs.thirdPartyCookies = v
+                                    applyExtraRuntimePrefs()
+                                },
+                                tabGroupsEnabled = tabGroupsEnabled,
+                                onToggleTabGroupsEnabled = { v ->
+                                    tabGroupsEnabled = v
+                                    prefs.tabGroupsEnabled = v
+                                },
+                                bookmarks = bookmarks,
+                                onUpdateBookmarks = { updated ->
+                                    bookmarks = updated
+                                    BookmarksStore.save(this@MainActivity, updated)
+                                    FaviconManager.preloadUrls(this@MainActivity, updated.map { it.url })
+                                },
+                                onOpenBookmarkUrl = { targetUrl ->
+                                    showSettingsScreen = false
+                                    openUrlInTab(targetUrl, false, isPrivateMode)
+                                },
+                                onExportFullBackup = { exportFullBackupLauncher.launch("wolf_full_backup.json") },
+                                onImportFullBackup = { importFullBackupLauncher.launch(arrayOf("application/json", "*/*")) },
+                                fontSizePercent = fontSizePercent,
+                                searchEngine = searchEngine,
+                                customSearchEngines = customSearchEngines,
+                                activeCustomSearchEngineId = activeCustomSearchEngineId,
+                                onSelectCustomSearchEngine = { id ->
+                                    activeCustomSearchEngineId = id
+                                    prefs.activeCustomSearchEngineId = id
+                                },
+                                onUpdateCustomSearchEngines = { updated ->
+                                    customSearchEngines = updated
+                                    prefs.saveCustomSearchEngines(updated)
+                                    if (activeCustomSearchEngineId.isNotEmpty() && updated.none { it.id == activeCustomSearchEngineId }) {
+                                        activeCustomSearchEngineId = ""
+                                        prefs.activeCustomSearchEngineId = ""
+                                    }
+                                },
+                                shortcuts = shortcuts,
+                                defaultDesktopMode = defaultDesktopMode,
+                                javascriptEnabled = javascriptEnabled,
+                                strictTrackingMode = strictTrackingMode,
+                                onToggleStrictTracking = { v ->
+                                    strictTrackingMode = v
+                                    prefs.strictTrackingMode = v
+                                    WolfApp.applyRuntimePreferences(runtime, prefs)
+                                    applyExtraRuntimePrefs()
+                                },
+                                httpsOnlyMode = httpsOnlyMode,
+                                onToggleHttpsOnly = { v ->
+                                    httpsOnlyMode = v
+                                    prefs.httpsOnlyMode = v
+                                    WolfApp.applyRuntimePreferences(runtime, prefs)
+                                },
+                                doNotTrack = doNotTrack,
+                                onToggleDoNotTrack = { v ->
+                                    doNotTrack = v
+                                    prefs.doNotTrack = v
+                                    WolfApp.applyRuntimePreferences(runtime, prefs)
+                                },
+                                clearOnExit = clearOnExit,
+                                onToggleClearOnExit = { v ->
+                                    clearOnExit = v
+                                    prefs.clearOnExit = v
+                                },
+                                blockAutoplay = blockAutoplay,
+                                onToggleBlockAutoplay = { v ->
+                                    blockAutoplay = v
+                                    prefs.blockAutoplay = v
+                                    WolfApp.applyRuntimePreferences(runtime, prefs)
+                                },
+                                tabSleepMinutes = tabSleepMinutes,
+                                onSelectTabSleep = { v ->
+                                    tabSleepMinutes = v
+                                    prefs.tabSleepMinutes = v
+                                },
+                                downloadMode = downloadMode,
+                                showAppLinkIcon = showAppLinkIcon,
+                                securePrivateMode = securePrivateMode,
+                                trackingProtection = trackingProtection,
+                                keepAliveDomains = keepAliveDomains,
+                                installedExtensionCount = extensionManager.extensions.size,
+                                updateState = updateState,
+                                externalBanner = settingsBanner,
+                                onClearExternalBanner = { settingsBanner = null },
+                                onClose = { showSettingsScreen = false },
+                                onSelectLanguage = { chosen ->
+                                    language = chosen
+                                    prefs.language = chosen
+                                },
+                                onSelectTheme = { chosen ->
+                                    themeId = chosen
+                                    prefs.themeId = chosen.id
+                                },
+                                onChangeFontSize = { pct ->
+                                    fontSizePercent = pct
+                                    prefs.fontSizePercent = pct
+                                    WolfApp.applyRuntimePreferences(runtime, prefs)
+                                },
+                                onSelectSearchEngine = { engine ->
+                                    searchEngine = engine
+                                    prefs.searchEngine = engine
+                                    activeCustomSearchEngineId = ""
+                                    prefs.activeCustomSearchEngineId = ""
+                                },
+                                onUpdateShortcuts = { updated ->
+                                    shortcuts = updated
+                                    prefs.saveShortcuts(updated)
+                                    FaviconManager.preloadUrls(this@MainActivity, updated.map { it.url })
+                                },
+                                onToggleDefaultDesktop = { enabled ->
+                                    defaultDesktopMode = enabled
+                                    prefs.defaultDesktopMode = enabled
+                                },
+                                onToggleJavascript = { enabled ->
+                                    javascriptEnabled = enabled
+                                    prefs.javascriptEnabled = enabled
+                                    WolfApp.applyRuntimePreferences(runtime, prefs)
+                                },
+                                onSelectDownloadMode = { mode ->
+                                    downloadMode = mode
+                                    prefs.downloadMode = mode
+                                },
+                                onToggleShowAppLink = { enabled ->
+                                    showAppLinkIcon = enabled
+                                    prefs.showAppLinkIcon = enabled
+                                },
+                                onToggleSecurePrivate = { enabled ->
+                                    securePrivateMode = enabled
+                                    prefs.securePrivateMode = enabled
+                                },
+                                onToggleTrackingProtection = { enabled ->
+                                    trackingProtection = enabled
+                                    prefs.trackingProtection = enabled
+                                    tabs.forEach { it.session.settings.useTrackingProtection = enabled }
+                                    WolfApp.applyRuntimePreferences(runtime, prefs)
+                                },
+                                onUpdateKeepAliveDomains = { updated ->
+                                    keepAliveDomains = updated
+                                    prefs.keepAliveDomains = updated
+                                },
+                                onClearBrowsingData = {
+                                    runCatching {
+                                        runtime.storageController.clearData(StorageController.ClearFlags.ALL)
+                                    }
+                                    TabPreviewStore.clearAll(this@MainActivity)
+                                },
+                                onClearHistory = {
+                                    HistoryStore.clear(this@MainActivity)
+                                    RecentlyClosedStore.clear(this@MainActivity)
+                                    VisitCounterStore.clear(this@MainActivity)
+                                    history = emptyList()
+                                    recentlyClosed = emptyList()
+                                    visitStats = emptyList()
+                                },
+                                onResetSettings = {
+                                    deleteInternalWallpaper(wallpaperUri)
+                                    prefs.resetSettings()
+                                    reloadAllFromPrefs()
+                                },
+                                onOpenExtensions = {
+                                    showSettingsScreen = false
+                                    extensionManager.refresh()
+                                    openExtensionsTrigger++
+                                },
+                                onOpenFirefoxStore = openFirefoxStore,
+                                onCheckUpdates = {
+                                    if (updateState !is UpdateState.Checking && updateState !is UpdateState.Downloading) {
+                                        scope.launch {
+                                            updateState = UpdateState.Checking
+                                            updateState = AppUpdater.checkLatestRelease()
+                                        }
+                                    }
+                                },
+                                onDownloadUpdate = { info ->
+                                    if (updateState !is UpdateState.Downloading) {
+                                        scope.launch {
+                                            updateState = UpdateState.Downloading(0, info)
+                                            val result = AppUpdater.downloadApk(this@MainActivity, info) { pct ->
+                                                updateState = UpdateState.Downloading(pct, info)
+                                            }
+                                            result.onSuccess { file ->
+                                                updateState = UpdateState.ReadyToInstall(file, info)
+                                                AppUpdater.installApk(this@MainActivity, file)
+                                            }.onFailure { err ->
+                                                val fallback = if (activeStrings.isTurkish) "İndirme başarısız" else "Download failed"
+                                                updateState = UpdateState.Error(err.localizedMessage ?: fallback)
+                                            }
+                                        }
+                                    }
+                                },
+                                onInstallUpdate = { ready ->
+                                    AppUpdater.installApk(this@MainActivity, ready.apkFile)
+                                }
+                            )
+                        }
+
+                        if (nightFilterPercent > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color(0xFFFF8C00).copy(alpha = (nightFilterPercent / 100f) * 0.42f))
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        if (isFinishing) {
+            if (::prefs.isInitialized && ::runtime.isInitialized && prefs.clearOnExit) {
+                runCatching {
+                    runtime.storageController.clearData(StorageController.ClearFlags.ALL)
+                }
+            }
+            extensionManagerRef?.closePopup()
+            tabsRef.toList().forEach { it.close() }
+            tabsRef.clear()
+        }
+        super.onDestroy()
+    }
+}
+
+===== app\src\main\java\com\wolfbrowser\app\ui\WolfSheets.kt =====
+package com.wolfbrowser.app.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DragIndicator
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.FindInPage
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Screenshot
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.Storefront
+import androidx.compose.material.icons.rounded.Tab
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
+import com.wolfbrowser.app.browser.BrowserTab
+import com.wolfbrowser.app.browser.DownloadEntry
+import com.wolfbrowser.app.browser.DownloadHelper
+import com.wolfbrowser.app.browser.DownloadStatus
+import com.wolfbrowser.app.browser.ExtensionManager
+import com.wolfbrowser.app.browser.ExtensionPopupState
+import com.wolfbrowser.app.browser.ExtensionPromptKind
+import com.wolfbrowser.app.browser.ExternalAppMatch
+import com.wolfbrowser.app.browser.FaviconManager
+import com.wolfbrowser.app.browser.InstallPromptRequest
+import com.wolfbrowser.app.browser.PendingDownload
+import com.wolfbrowser.app.browser.TabPreviewStore
+import com.wolfbrowser.app.browser.formatByteSize
+import com.wolfbrowser.app.data.BookmarkEntry
+import com.wolfbrowser.app.data.ClosedTabEntry
+import com.wolfbrowser.app.data.DefaultTabGroupColors
+import com.wolfbrowser.app.data.HistoryEntry
+import com.wolfbrowser.app.data.SitePermissionOverride
+import com.wolfbrowser.app.data.TabGroup
+import com.wolfbrowser.app.data.WolfStrings
+import com.wolfbrowser.app.data.extractHostLabel
+import com.wolfbrowser.app.data.isUrlKeepAlive
+import com.wolfbrowser.app.data.normalizeDomain
+import com.wolfbrowser.app.update.UpdateState
+import org.mozilla.geckoview.GeckoView
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private val TrSheetLocale: Locale = Locale.forLanguageTag("tr-TR")
+
+private fun sheetMatches(text: String, query: String): Boolean =
+    text.lowercase(TrSheetLocale).contains(query.lowercase(TrSheetLocale)) ||
+        text.lowercase(Locale.ROOT).contains(query.lowercase(Locale.ROOT))
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun QuickMenuSheet(
+    s: WolfStrings,
+    activeTab: BrowserTab,
+    isPrivateMode: Boolean,
+    isBookmarked: Boolean,
+    extensionManager: ExtensionManager,
+    activeDownloadCount: Int,
+    updateState: UpdateState,
+    onTogglePrivateMode: () -> Unit,
+    onNewTab: (Boolean) -> Unit,
+    onHome: () -> Unit,
+    onToggleDesktop: () -> Unit,
+    onToggleBookmark: () -> Unit,
+    onOpenTabs: () -> Unit,
+    onOpenBookmarks: () -> Unit,
+    onOpenHistory: () -> Unit,
+    onOpenFindInPage: () -> Unit,
+    onShare: () -> Unit,
+    onScreenshot: () -> Unit,
+    onOpenSiteShield: () -> Unit,
+    onOpenBurn: () -> Unit,
+    onOpenExtensions: () -> Unit,
+    onOpenDownloads: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val installed = extensionManager.extensions.filter { it.metaData.enabled }
+    val isHome = activeTab.url.value == "wolf://home"
+    val blockedCount = activeTab.blockedTrackerCount.intValue
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 18.dp)
+            .padding(bottom = 26.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        if (!isHome) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggleBookmark),
+                shape = RoundedCornerShape(14.dp),
+                color = if (isBookmarked) colors.primary.copy(alpha = 0.16f) else colors.surfaceVariant.copy(alpha = 0.65f),
+                border = BorderStroke(1.dp, if (isBookmarked) colors.primary.copy(alpha = 0.6f) else colors.outline.copy(alpha = 0.25f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                        contentDescription = null,
+                        tint = colors.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (isBookmarked) s.bookmarkRemoved else s.bookmarkAdded.replace("eklendi", "ekle"),
+                        color = colors.onSurface,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (blockedCount > 0) {
+                        Text(
+                            text = "${s.blockedTrackersLabel}: $blockedCount",
+                            color = colors.primary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.clickable(onClick = onOpenSiteShield)
+                        )
+                    }
+                }
+            }
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            MenuActionTile(Icons.Rounded.Add, s.newTab, Modifier.weight(1f)) { onNewTab(isPrivateMode) }
+            MenuActionTile(
+                icon = Icons.Rounded.VisibilityOff,
+                label = if (isPrivateMode) s.normalMode else s.privateMode,
+                modifier = Modifier.weight(1f),
+                highlighted = isPrivateMode,
+                onClick = onTogglePrivateMode
+            )
+            MenuActionTile(Icons.Rounded.Home, s.home, Modifier.weight(1f), onClick = onHome)
+            MenuActionTile(
+                icon = if (activeTab.desktopMode.value) Icons.Rounded.Smartphone else Icons.Rounded.Computer,
+                label = if (activeTab.desktopMode.value) s.mobile else s.desktop,
+                modifier = Modifier.weight(1f),
+                highlighted = activeTab.desktopMode.value,
+                onClick = onToggleDesktop
+            )
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            MenuActionTile(Icons.Rounded.Tab, s.tabs, Modifier.weight(1f), onClick = onOpenTabs)
+            MenuActionTile(Icons.Rounded.Bookmark, s.bookmarksTitle, Modifier.weight(1f), onClick = onOpenBookmarks)
+            MenuActionTile(Icons.Rounded.History, s.historyTitle, Modifier.weight(1f), onClick = onOpenHistory)
+            MenuActionTile(
+                icon = Icons.Rounded.Download,
+                label = if (activeDownloadCount > 0) "${s.downloads} $activeDownloadCount" else s.downloads,
+                modifier = Modifier.weight(1f),
+                highlighted = activeDownloadCount > 0,
+                onClick = onOpenDownloads
+            )
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            MenuActionTile(Icons.Rounded.FindInPage, s.findInPageTitle, Modifier.weight(1f), enabled = !isHome, onClick = onOpenFindInPage)
+            MenuActionTile(Icons.Rounded.Share, s.shareTitle, Modifier.weight(1f), enabled = !isHome, onClick = onShare)
+            MenuActionTile(Icons.Rounded.Screenshot, s.screenshotTitle, Modifier.weight(1f), enabled = !isHome, onClick = onScreenshot)
+            MenuActionTile(
+                icon = Icons.Rounded.Shield,
+                label = s.siteShieldTitle,
+                modifier = Modifier.weight(1f),
+                highlighted = blockedCount > 0,
+                enabled = !isHome,
+                onClick = onOpenSiteShield
+            )
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            MenuActionTile(Icons.Rounded.Extension, s.extensions, Modifier.weight(1f), onClick = onOpenExtensions)
+            MenuActionTile(Icons.Rounded.LocalFireDepartment, s.burnTitle, Modifier.weight(1f), onClick = onOpenBurn)
+            MenuActionTile(
+                icon = Icons.Rounded.Settings,
+                label = s.settings,
+                modifier = Modifier.weight(1f),
+                highlighted = updateState is UpdateState.Available,
+                onClick = onOpenSettings
+            )
+            Spacer(Modifier.weight(1f))
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = s.extensionStrip,
+                    color = colors.onSurface,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = s.manage,
+                    color = colors.primary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.clickable(onClick = onOpenExtensions)
+                )
+            }
+
+            if (installed.isEmpty()) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenExtensions),
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.surfaceVariant.copy(alpha = 0.6f),
+                    border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.3f))
+                ) {
+                    Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Extension, null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Text(s.extensionStripEmpty, color = colors.onSurfaceVariant, fontSize = 12.sp)
+                    }
+                }
+            } else {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    maxItemsInEachRow = 3
+                ) {
+                    installed.forEach { ext ->
+                        val icon = extensionManager.icons[ext.id]
+                        val act = extensionManager.actionStates[ext.id]
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { extensionManager.triggerAction(ext) },
+                            shape = RoundedCornerShape(14.dp),
+                            color = colors.surfaceVariant.copy(alpha = 0.72f),
+                            border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.35f))
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Box {
+                                    if (icon != null) {
+                                        Image(
+                                            bitmap = icon,
+                                            contentDescription = ext.metaData.name,
+                                            modifier = Modifier.size(28.dp).clip(RoundedCornerShape(8.dp))
+                                        )
+                                    } else {
+                                        Icon(Icons.Rounded.Extension, null, tint = colors.primary, modifier = Modifier.size(28.dp))
+                                    }
+                                    val badge = act?.badgeText
+                                    if (!badge.isNullOrBlank()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(colors.primary)
+                                                .padding(horizontal = 3.dp, vertical = 1.dp)
+                                        ) {
+                                            Text(badge, color = colors.onPrimary, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = ext.metaData.name ?: ext.id,
+                                    color = colors.onSurface,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MenuActionTile(
+    icon: ImageVector,
+    label: String,
+    modifier: Modifier = Modifier,
+    highlighted: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = modifier.clickable(enabled = enabled, onClick = onClick),
+        shape = RoundedCornerShape(14.dp),
+        color = when {
+            !enabled -> colors.surfaceVariant.copy(alpha = 0.3f)
+            highlighted -> colors.primary.copy(alpha = 0.22f)
+            else -> colors.surfaceVariant.copy(alpha = 0.72f)
+        },
+        border = if (highlighted && enabled) BorderStroke(1.dp, colors.primary.copy(alpha = 0.65f)) else null
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 11.dp, horizontal = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(
+                icon,
+                null,
+                tint = if (enabled) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.45f),
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(Modifier.height(5.dp))
+            Text(
+                text = label,
+                color = if (enabled) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.5f),
+                fontSize = 10.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+private sealed class TabDropTarget {
+    data object Ungroup : TabDropTarget()
+    data class Group(val groupId: String) : TabDropTarget()
+    data class Tab(val tabId: String) : TabDropTarget()
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun TabSwitcherSheet(
+    s: WolfStrings,
+    allTabs: List<BrowserTab>,
+    activeTabId: String,
+    tabGroups: List<TabGroup>,
+    tabGroupsEnabled: Boolean,
+    isPrivateMode: Boolean,
+    keepAliveDomains: Set<String>,
+    recentlyClosed: List<ClosedTabEntry>,
+    onSwitchMode: (Boolean) -> Unit,
+    onSelectTab: (String) -> Unit,
+    onCloseTab: (String) -> Unit,
+    onNewTab: (Boolean) -> Unit,
+    onClearPrivateTabs: () -> Unit,
+    onCreateGroup: (name: String, colorHex: Long, tabIds: List<String>) -> Unit,
+    onUpdateGroup: (TabGroup) -> Unit,
+    onDeleteGroup: (groupId: String, closeTabs: Boolean) -> Unit,
+    onAssignTabToGroup: (tabId: String, groupId: String?) -> Unit,
+    onRestoreClosedTab: (ClosedTabEntry) -> Unit,
+    onClearRecentlyClosed: () -> Unit
+) {
+    val context = LocalContext.current
+    val colors = MaterialTheme.colorScheme
+    val normalCount = allTabs.count { !it.isPrivate }
+    val privateCount = allTabs.count { it.isPrivate }
+    var searchQuery by remember { mutableStateOf("") }
+    var showCreateGroupDialog by remember { mutableStateOf(false) }
+    var editingGroup by remember { mutableStateOf<TabGroup?>(null) }
+    var showClosedSection by remember { mutableStateOf(false) }
+
+    val tabBounds = remember { mutableStateMapOf<String, Rect>() }
+    val groupBounds = remember { mutableStateMapOf<String, Rect>() }
+    var ungroupBounds by remember { mutableStateOf<Rect?>(null) }
+    var draggingTabId by remember { mutableStateOf<String?>(null) }
+    var dragStartCenterY by remember { mutableFloatStateOf(0f) }
+    var dragDeltaY by remember { mutableFloatStateOf(0f) }
+    var hoverTarget by remember { mutableStateOf<TabDropTarget?>(null) }
+
+    LaunchedEffect(allTabs.size) {
+        allTabs.forEach { t ->
+            if (t.url.value != "wolf://home") {
+                FaviconManager.requestIcon(context, t.url.value, persist = !t.isPrivate)
+            }
+        }
+    }
+
+    val showingAll = allTabs.filter { it.isPrivate == isPrivateMode }
+    val q = searchQuery.trim()
+    val showing = if (q.isEmpty()) showingAll else showingAll.filter {
+        sheetMatches(it.title.value, q) || sheetMatches(it.url.value, q)
+    }
+
+    val activeGroups = if (tabGroupsEnabled && !isPrivateMode) tabGroups else emptyList()
+    val validGroupIds = activeGroups.mapTo(mutableSetOf()) { it.id }
+    val ungroupedTabs = showing.filter { it.groupId.value == null || it.groupId.value !in validGroupIds }
+
+    val updateHoverTarget: (String, Float) -> Unit = { draggedId, pointerY ->
+        val draggedTab = allTabs.firstOrNull { it.id == draggedId }
+        hoverTarget = when {
+            draggedTab?.groupId?.value != null && ungroupBounds?.let { pointerY in it.top..it.bottom } == true -> {
+                TabDropTarget.Ungroup
+            }
+            else -> {
+                val grpHit = groupBounds.entries.firstOrNull { pointerY in it.value.top..it.value.bottom }?.key
+                if (grpHit != null) {
+                    TabDropTarget.Group(grpHit)
+                } else {
+                    val tabHit = tabBounds.entries.firstOrNull { (tid, r) ->
+                        tid != draggedId && pointerY in r.top..r.bottom
+                    }?.key
+                    if (tabHit != null) TabDropTarget.Tab(tabHit) else null
+                }
+            }
+        }
+    }
+
+    val finishDrag: (String) -> Unit = { draggedId ->
+        val target = hoverTarget
+        val draggedTab = allTabs.firstOrNull { it.id == draggedId }
+        if (draggedTab != null && target != null) {
+            when (target) {
+                TabDropTarget.Ungroup -> onAssignTabToGroup(draggedId, null)
+                is TabDropTarget.Group -> onAssignTabToGroup(draggedId, target.groupId)
+                is TabDropTarget.Tab -> {
+                    val other = allTabs.firstOrNull { it.id == target.tabId }
+                    if (other != null && other.id != draggedId) {
+                        val otherGid = other.groupId.value?.takeIf { it in validGroupIds }
+                        val draggedGid = draggedTab.groupId.value?.takeIf { it in validGroupIds }
+                        when {
+                            otherGid != null -> onAssignTabToGroup(draggedId, otherGid)
+                            draggedGid != null -> onAssignTabToGroup(other.id, draggedGid)
+                            else -> {
+                                val nextColor = DefaultTabGroupColors[tabGroups.size % DefaultTabGroupColors.size]
+                                val defaultName = if (s.isTurkish) "Grup ${tabGroups.size + 1}" else "Group ${tabGroups.size + 1}"
+                                onCreateGroup(defaultName, nextColor, listOf(other.id, draggedId))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        draggingTabId = null
+        dragDeltaY = 0f
+        hoverTarget = null
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .fillMaxHeight(0.84f)
+            .padding(horizontal = 16.dp)
+            .padding(bottom = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = !isPrivateMode,
+                onClick = { onSwitchMode(false) },
+                label = { Text("${s.normalMode} $normalCount", fontSize = 12.sp) }
+            )
+            FilterChip(
+                selected = isPrivateMode,
+                onClick = { onSwitchMode(true) },
+                leadingIcon = { Icon(Icons.Rounded.VisibilityOff, null, modifier = Modifier.size(15.dp)) },
+                label = { Text("${s.privateModeShort} $privateCount", fontSize = 12.sp) }
+            )
+            Spacer(Modifier.weight(1f))
+            if (tabGroupsEnabled && !isPrivateMode) {
+                IconButton(onClick = { showCreateGroupDialog = true }) {
+                    Icon(Icons.Rounded.CreateNewFolder, s.createGroupTitle, tint = colors.primary)
+                }
+            }
+            IconButton(onClick = { onNewTab(isPrivateMode) }) {
+                Icon(Icons.Rounded.Add, s.newTab, tint = colors.primary)
+            }
+        }
+
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = { Text(s.searchTabsHint, fontSize = 13.sp) },
+            leadingIcon = { Icon(Icons.Rounded.Search, null, modifier = Modifier.size(18.dp)) },
+            trailingIcon = {
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { searchQuery = "" }) {
+                        Icon(Icons.Rounded.Close, s.clear, modifier = Modifier.size(16.dp))
+                    }
+                }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        if (isPrivateMode && privateCount > 0) {
+            OutlinedButton(onClick = onClearPrivateTabs, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Rounded.Delete, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(s.closeAllPrivate, fontSize = 12.sp)
+            }
+        }
+
+        val showUngroupDrop = draggingTabId != null &&
+            allTabs.firstOrNull { it.id == draggingTabId }?.groupId?.value != null
+        if (showUngroupDrop) {
+            val isOver = hoverTarget is TabDropTarget.Ungroup
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onGloballyPositioned { ungroupBounds = it.boundsInRoot() },
+                shape = RoundedCornerShape(12.dp),
+                color = if (isOver) colors.primary.copy(alpha = 0.25f) else colors.surfaceVariant,
+                border = BorderStroke(if (isOver) 2.dp else 1.dp, if (isOver) colors.primary else colors.outline.copy(alpha = 0.4f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(vertical = 9.dp, horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(Icons.Rounded.FolderOpen, null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(s.ungroupTab, color = colors.onSurface, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+        } else {
+            ungroupBounds = null
+        }
+
+        if (tabGroupsEnabled && !isPrivateMode && showingAll.size > 1 && draggingTabId == null) {
+            Text(
+                text = if (s.isTurkish) "Sekmeleri sürükleyerek grup üstüne veya başka sekmeye bırakabilirsin"
+                else "Drag tabs onto a group or another tab to group them",
+                color = colors.onSurfaceVariant,
+                fontSize = 11.sp
+            )
+        }
+
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            activeGroups.forEach { group ->
+                val members = showing.filter { it.groupId.value == group.id }
+                if (q.isNotEmpty() && members.isEmpty()) return@forEach
+                val groupColor = Color(group.colorHex)
+                val isGroupDropTarget = hoverTarget is TabDropTarget.Group && (hoverTarget as TabDropTarget.Group).groupId == group.id
+
+                item(key = "grp_${group.id}") {
+                    var menuOpen by remember { mutableStateOf(false) }
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onGloballyPositioned { groupBounds[group.id] = it.boundsInRoot() }
+                            .clickable { onUpdateGroup(group.copy(collapsed = !group.collapsed)) },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (isGroupDropTarget) groupColor.copy(alpha = 0.25f) else groupColor.copy(alpha = 0.12f),
+                        border = BorderStroke(
+                            width = if (isGroupDropTarget) 2.dp else 1.dp,
+                            color = if (isGroupDropTarget) groupColor else groupColor.copy(alpha = 0.45f)
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(12.dp)
+                                    .clip(CircleShape)
+                                    .background(groupColor)
+                            )
+                            Spacer(Modifier.width(9.dp))
+                            Text(
+                                text = group.name,
+                                color = colors.onSurface,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "${members.size}",
+                                color = colors.onSurfaceVariant,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(end = 4.dp)
+                            )
+                            Icon(
+                                imageVector = if (group.collapsed) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess,
+                                contentDescription = null,
+                                tint = colors.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Box {
+                                IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(28.dp)) {
+                                    Icon(Icons.Rounded.MoreVert, s.menu, tint = colors.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                                }
+                                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text(s.editShortcut) },
+                                        leadingIcon = { Icon(Icons.Rounded.Edit, null, modifier = Modifier.size(18.dp)) },
+                                        onClick = {
+                                            menuOpen = false
+                                            editingGroup = group
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(s.ungroupTab) },
+                                        leadingIcon = { Icon(Icons.Rounded.FolderOpen, null, modifier = Modifier.size(18.dp)) },
+                                        onClick = {
+                                            menuOpen = false
+                                            onDeleteGroup(group.id, false)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(s.closeGroup, color = colors.error) },
+                                        leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = colors.error, modifier = Modifier.size(18.dp)) },
+                                        onClick = {
+                                            menuOpen = false
+                                            onDeleteGroup(group.id, true)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!group.collapsed || q.isNotEmpty()) {
+                    items(members, key = { "tab_${it.id}" }) { tab ->
+                        val isDragging = draggingTabId == tab.id
+                        val isDropOver = hoverTarget is TabDropTarget.Tab && (hoverTarget as TabDropTarget.Tab).tabId == tab.id
+                        VerticalTabCard(
+                            s = s,
+                            tab = tab,
+                            selected = tab.id == activeTabId,
+                            keepAlive = isUrlKeepAlive(tab.url.value, keepAliveDomains),
+                            groupColor = groupColor,
+                            tabGroups = activeGroups,
+                            groupsEnabled = tabGroupsEnabled && !isPrivateMode,
+                            isDragging = isDragging,
+                            dragDeltaY = if (isDragging) dragDeltaY else 0f,
+                            isDropOver = isDropOver,
+                            indented = true,
+                            onBoundsChanged = { rect ->
+                                if (!isDragging) tabBounds[tab.id] = rect
+                            },
+                            onDragStart = {
+                                draggingTabId = tab.id
+                                dragStartCenterY = tabBounds[tab.id]?.center?.y ?: 0f
+                                dragDeltaY = 0f
+                                hoverTarget = null
+                            },
+                            onDragDelta = { dy ->
+                                dragDeltaY += dy
+                                updateHoverTarget(tab.id, dragStartCenterY + dragDeltaY)
+                            },
+                            onDragEnd = { finishDrag(tab.id) },
+                            onDragCancel = {
+                                draggingTabId = null
+                                dragDeltaY = 0f
+                                hoverTarget = null
+                            },
+                            onSelect = { onSelectTab(tab.id) },
+                            onClose = { onCloseTab(tab.id) },
+                            onAssignGroup = { gid -> onAssignTabToGroup(tab.id, gid) }
+                        )
+                    }
+                }
+            }
+
+            if (activeGroups.isNotEmpty() && ungroupedTabs.isNotEmpty()) {
+                item(key = "hdr_ungrouped") {
+                    Text(
+                        text = if (s.isTurkish) "Diğer Sekmeler" else "Other Tabs",
+                        color = colors.onSurfaceVariant,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(top = 6.dp, start = 4.dp)
+                    )
+                }
+            }
+
+            items(ungroupedTabs, key = { "tab_${it.id}" }) { tab ->
+                val isDragging = draggingTabId == tab.id
+                val isDropOver = hoverTarget is TabDropTarget.Tab && (hoverTarget as TabDropTarget.Tab).tabId == tab.id
+                VerticalTabCard(
+                    s = s,
+                    tab = tab,
+                    selected = tab.id == activeTabId,
+                    keepAlive = isUrlKeepAlive(tab.url.value, keepAliveDomains),
+                    groupColor = null,
+                    tabGroups = activeGroups,
+                    groupsEnabled = tabGroupsEnabled && !isPrivateMode,
+                    isDragging = isDragging,
+                    dragDeltaY = if (isDragging) dragDeltaY else 0f,
+                    isDropOver = isDropOver,
+                    indented = false,
+                    onBoundsChanged = { rect ->
+                        if (!isDragging) tabBounds[tab.id] = rect
+                    },
+                    onDragStart = {
+                        draggingTabId = tab.id
+                        dragStartCenterY = tabBounds[tab.id]?.center?.y ?: 0f
+                        dragDeltaY = 0f
+                        hoverTarget = null
+                    },
+                    onDragDelta = { dy ->
+                        dragDeltaY += dy
+                        updateHoverTarget(tab.id, dragStartCenterY + dragDeltaY)
+                    },
+                    onDragEnd = { finishDrag(tab.id) },
+                    onDragCancel = {
+                        draggingTabId = null
+                        dragDeltaY = 0f
+                        hoverTarget = null
+                    },
+                    onSelect = { onSelectTab(tab.id) },
+                    onClose = { onCloseTab(tab.id) },
+                    onAssignGroup = { gid -> onAssignTabToGroup(tab.id, gid) }
+                )
+            }
+
+            if (!isPrivateMode && recentlyClosed.isNotEmpty()) {
+                item(key = "hdr_closed") {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp), color = colors.outline.copy(alpha = 0.25f))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showClosedSection = !showClosedSection }
+                            .padding(vertical = 6.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.Restore, null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "${s.recentlyClosedTitle} ${recentlyClosed.size}",
+                            color = colors.onSurface,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (showClosedSection) {
+                            Text(
+                                text = s.clear,
+                                color = colors.error,
+                                fontSize = 11.sp,
+                                modifier = Modifier
+                                    .padding(end = 8.dp)
+                                    .clickable { onClearRecentlyClosed() }
+                            )
+                        }
+                        Icon(
+                            imageVector = if (showClosedSection) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            tint = colors.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                if (showClosedSection) {
+                    items(recentlyClosed.take(10), key = { "cls_${it.id}" }) { entry ->
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onRestoreClosedTab(entry) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.surfaceVariant.copy(alpha = 0.45f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.Restore, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(entry.title, color = colors.onSurface, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(extractHostLabel(entry.url, s.addressPlaceholder), color = colors.onSurfaceVariant, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCreateGroupDialog) {
+        TabGroupEditorDialog(
+            s = s,
+            initialName = if (s.isTurkish) "Grup ${tabGroups.size + 1}" else "Group ${tabGroups.size + 1}",
+            initialColorHex = DefaultTabGroupColors[tabGroups.size % DefaultTabGroupColors.size],
+            onDismiss = { showCreateGroupDialog = false },
+            onSave = { name, colorHex ->
+                showCreateGroupDialog = false
+                onCreateGroup(name, colorHex, emptyList())
+            }
+        )
+    }
+
+    editingGroup?.let { grp ->
+        TabGroupEditorDialog(
+            s = s,
+            initialName = grp.name,
+            initialColorHex = grp.colorHex,
+            onDismiss = { editingGroup = null },
+            onSave = { name, colorHex ->
+                editingGroup = null
+                onUpdateGroup(grp.copy(name = name, colorHex = colorHex))
+            }
+        )
+    }
+}
+
+@Composable
+private fun VerticalTabCard(
+    s: WolfStrings,
+    tab: BrowserTab,
+    selected: Boolean,
+    keepAlive: Boolean,
+    groupColor: Color?,
+    tabGroups: List<TabGroup>,
+    groupsEnabled: Boolean,
+    isDragging: Boolean,
+    dragDeltaY: Float,
+    isDropOver: Boolean,
+    indented: Boolean,
+    onBoundsChanged: (Rect) -> Unit,
+    onDragStart: () -> Unit,
+    onDragDelta: (Float) -> Unit,
+    onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit,
+    onSelect: () -> Unit,
+    onClose: () -> Unit,
+    onAssignGroup: (String?) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val preview = TabPreviewStore.previews[tab.id]
+    val favicon = FaviconManager.getIcon(tab.url.value)
+    var groupMenuOpen by remember { mutableStateOf(false) }
+
+    val borderColor = when {
+        isDropOver -> colors.primary
+        isDragging -> colors.primary
+        selected -> colors.primary
+        groupColor != null -> groupColor.copy(alpha = 0.45f)
+        else -> colors.outline.copy(alpha = 0.25f)
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = if (indented) 14.dp else 0.dp)
+            .zIndex(if (isDragging) 10f else 0f)
+            .onGloballyPositioned { coords -> onBoundsChanged(coords.boundsInRoot()) }
+            .graphicsLayer {
+                if (isDragging) {
+                    translationY = dragDeltaY
+                    scaleX = 1.02f
+                    scaleY = 1.02f
+                    shadowElevation = 18f
+                    alpha = 0.94f
+                }
+            }
+            .pointerInput(tab.id, groupsEnabled) {
+                if (groupsEnabled) {
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = { onDragStart() },
+                        onDragEnd = { onDragEnd() },
+                        onDragCancel = { onDragCancel() },
+                        onDrag = { change, amount ->
+                            change.consume()
+                            onDragDelta(amount.y)
+                        }
+                    )
+                }
+            }
+            .clickable(onClick = onSelect),
+        shape = RoundedCornerShape(14.dp),
+        color = when {
+            isDropOver -> colors.primary.copy(alpha = 0.26f)
+            selected -> colors.primary.copy(alpha = 0.18f)
+            else -> colors.surfaceVariant.copy(alpha = 0.58f)
+        },
+        border = BorderStroke(if (selected || isDropOver || isDragging) 1.8.dp else 1.dp, borderColor)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(46.dp)
+                    .height(58.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(colors.background.copy(alpha = 0.7f)),
+                contentAlignment = Alignment.Center
+            ) {
+                when {
+                    preview != null -> Image(
+                        bitmap = preview,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    favicon != null -> Image(
+                        bitmap = favicon,
+                        contentDescription = null,
+                        modifier = Modifier.size(24.dp).clip(RoundedCornerShape(6.dp))
+                    )
+                    else -> Icon(
+                        imageVector = if (tab.isPrivate) Icons.Rounded.VisibilityOff else Icons.Rounded.Language,
+                        contentDescription = null,
+                        tint = if (selected) colors.primary else colors.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            Spacer(Modifier.width(10.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = tab.title.value,
+                    color = colors.onSurface,
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(3.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (favicon != null) {
+                        Image(
+                            bitmap = favicon,
+                            contentDescription = null,
+                            modifier = Modifier.size(13.dp).clip(RoundedCornerShape(3.dp))
+                        )
+                        Spacer(Modifier.width(5.dp))
+                    }
+                    Text(
+                        text = extractHostLabel(tab.url.value, s.addressPlaceholder),
+                        color = colors.onSurfaceVariant,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (keepAlive) {
+                        Spacer(Modifier.width(4.dp))
+                        Icon(Icons.Rounded.Bolt, s.keepAliveActive, tint = colors.primary, modifier = Modifier.size(13.dp))
+                    }
+                }
+                if (tab.isSleeping.value) {
+                    Text(
+                        text = if (s.isTurkish) "Uyku modunda" else "Sleeping",
+                        color = colors.onSurfaceVariant.copy(alpha = 0.7f),
+                        fontSize = 10.sp
+                    )
+                }
+            }
+
+            if (groupsEnabled && tabGroups.isNotEmpty()) {
+                Box {
+                    IconButton(onClick = { groupMenuOpen = true }, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Rounded.Folder, s.tabGroupsTitle, tint = groupColor ?: colors.onSurfaceVariant, modifier = Modifier.size(17.dp))
+                    }
+                    DropdownMenu(expanded = groupMenuOpen, onDismissRequest = { groupMenuOpen = false }) {
+                        tabGroups.forEach { g ->
+                            DropdownMenuItem(
+                                text = { Text(g.name) },
+                                leadingIcon = {
+                                    Box(Modifier.size(10.dp).clip(CircleShape).background(Color(g.colorHex)))
+                                },
+                                onClick = {
+                                    groupMenuOpen = false
+                                    onAssignGroup(g.id)
+                                }
+                            )
+                        }
+                        if (tab.groupId.value != null) {
+                            DropdownMenuItem(
+                                text = { Text(s.ungroupTab) },
+                                leadingIcon = { Icon(Icons.Rounded.FolderOpen, null, modifier = Modifier.size(17.dp)) },
+                                onClick = {
+                                    groupMenuOpen = false
+                                    onAssignGroup(null)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
+                Icon(Icons.Rounded.Close, s.close, tint = colors.onSurfaceVariant, modifier = Modifier.size(17.dp))
+            }
+
+            if (groupsEnabled) {
+                Icon(
+                    imageVector = Icons.Rounded.DragIndicator,
+                    contentDescription = null,
+                    tint = colors.onSurfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier
+                        .size(24.dp)
+                        .pointerInput(tab.id) {
+                            detectDragGestures(
+                                onDragStart = { onDragStart() },
+                                onDragEnd = { onDragEnd() },
+                                onDragCancel = { onDragCancel() },
+                                onDrag = { change, amount ->
+                                    change.consume()
+                                    onDragDelta(amount.y)
+                                }
+                            )
+                        }
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TabGroupEditorDialog(
+    s: WolfStrings,
+    initialName: String,
+    initialColorHex: Long,
+    onDismiss: () -> Unit,
+    onSave: (String, Long) -> Unit
+) {
+    var name by remember { mutableStateOf(initialName) }
+    var colorHex by remember { mutableStateOf(initialColorHex) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(s.createGroupTitle) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text(s.groupNameHint) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    DefaultTabGroupColors.forEach { hex ->
+                        val selected = colorHex == hex
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(Color(hex))
+                                .border(
+                                    width = if (selected) 2.5.dp else 1.dp,
+                                    color = if (selected) Color.White else Color.Gray.copy(alpha = 0.4f),
+                                    shape = CircleShape
+                                )
+                                .clickable { colorHex = hex }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSave(name.trim(), colorHex) }) { Text(s.save) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(s.cancel) }
+        }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun BookmarksSheet(
+    s: WolfStrings,
+    currentUrl: String,
+    bookmarks: List<BookmarkEntry>,
+    onToggleCurrentBookmark: () -> Unit,
+    onOpenUrl: (String, Boolean, Boolean) -> Unit,
+    onDeleteBookmark: (BookmarkEntry) -> Unit,
+    onImportClick: () -> Unit,
+    onExportHtmlClick: () -> Unit,
+    onExportJsonClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val colors = MaterialTheme.colorScheme
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedFolder by remember { mutableStateOf("") }
+
+    val folders = remember(bookmarks) {
+        bookmarks.map { it.folder }.filter { it.isNotBlank() }.distinct().sorted()
+    }
+    val q = searchQuery.trim()
+    val filtered = remember(bookmarks, q, selectedFolder) {
+        bookmarks.filter { b ->
+            (selectedFolder.isBlank() || b.folder == selectedFolder) &&
+                (q.isEmpty() || sheetMatches(b.title, q) || sheetMatches(b.url, q) || sheetMatches(b.folder, q))
+        }
+    }
+    val currentSaved = currentUrl != "wolf://home" && bookmarks.any { it.url.equals(currentUrl, ignoreCase = true) }
+
+    LaunchedEffect(filtered.size) {
+        filtered.take(30).forEach { FaviconManager.requestIcon(context, it.url, persist = true) }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .fillMaxHeight(0.84f)
+            .padding(horizontal = 16.dp)
+            .padding(bottom = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(s.bookmarksTitle, color = colors.onSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Text("${bookmarks.size}", color = colors.onSurfaceVariant, fontSize = 12.sp)
+        }
+
+        if (currentUrl != "wolf://home") {
+            Button(onClick = onToggleCurrentBookmark, modifier = Modifier.fillMaxWidth()) {
+                Icon(if (currentSaved) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkAdd, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (currentSaved) s.bookmarkRemoved
+                    else if (s.isTurkish) "Açık sayfayı yer imlerine ekle" else "Bookmark current page"
+                )
+            }
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = onImportClick, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Rounded.FileUpload, null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(if (s.isTurkish) "İçe Aktar" else "Import", fontSize = 11.sp)
+            }
+            OutlinedButton(onClick = onExportHtmlClick, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Rounded.FileDownload, null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("HTML", fontSize = 11.sp)
+            }
+            OutlinedButton(onClick = onExportJsonClick, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Rounded.FileDownload, null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("JSON", fontSize = 11.sp)
+            }
+        }
+
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = { Text(if (s.isTurkish) "Yer imlerinde ara" else "Search bookmarks", fontSize = 13.sp) },
+            leadingIcon = { Icon(Icons.Rounded.Search, null, modifier = Modifier.size(18.dp)) },
+            trailingIcon = {
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { searchQuery = "" }) {
+                        Icon(Icons.Rounded.Close, s.clear, modifier = Modifier.size(16.dp))
+                    }
+                }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        if (folders.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                FilterChip(
+                    selected = selectedFolder.isBlank(),
+                    onClick = { selectedFolder = "" },
+                    label = { Text(if (s.isTurkish) "Tümü" else "All", fontSize = 11.sp) }
+                )
+                folders.forEach { folder ->
+                    FilterChip(
+                        selected = selectedFolder == folder,
+                        onClick = { selectedFolder = folder },
+                        label = { Text(folder, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    )
+                }
+            }
+        }
+
+        if (filtered.isEmpty()) {
+            Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                Text(if (s.isTurkish) "Kayıt bulunamadı." else "No bookmarks found.", color = colors.onSurfaceVariant, fontSize = 13.sp)
+            }
+        } else {
+            LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(filtered, key = { it.id }) { b ->
+                    val icon = FaviconManager.getIcon(b.url)
+                    var menuOpen by remember { mutableStateOf(false) }
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenUrl(b.url, false, false) },
+                        shape = RoundedCornerShape(13.dp),
+                        color = colors.surfaceVariant.copy(alpha = 0.55f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (icon != null) {
+                                Image(icon, null, modifier = Modifier.size(24.dp).clip(RoundedCornerShape(6.dp)))
+                            } else {
+                                Icon(Icons.Rounded.Bookmark, null, tint = colors.primary, modifier = Modifier.size(20.dp))
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(b.title, color = colors.onSurface, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(b.url, color = colors.onSurfaceVariant, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (b.folder.isNotBlank()) {
+                                    Text(b.folder, color = colors.primary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            Box {
+                                IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(28.dp)) {
+                                    Icon(Icons.Rounded.MoreVert, s.menu, tint = colors.onSurfaceVariant, modifier = Modifier.size(17.dp))
+                                }
+                                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text(s.openInNewTab) },
+                                        onClick = {
+                                            menuOpen = false
+                                            onOpenUrl(b.url, true, false)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(s.openInPrivateTab) },
+                                        onClick = {
+                                            menuOpen = false
+                                            onOpenUrl(b.url, true, true)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(s.remove, color = colors.error) },
+                                        onClick = {
+                                            menuOpen = false
+                                            onDeleteBookmark(b)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun HistorySheet(
+    s: WolfStrings,
+    history: List<HistoryEntry>,
+    recentlyClosed: List<ClosedTabEntry>,
+    onOpenUrl: (String, Boolean) -> Unit,
+    onRestoreClosed: (ClosedTabEntry) -> Unit,
+    onDeleteItem: (HistoryEntry) -> Unit,
+    onClearHistory: () -> Unit
+) {
+    val context = LocalContext.current
+    val colors = MaterialTheme.colorScheme
+    var searchQuery by remember { mutableStateOf("") }
+    val fmt = remember { SimpleDateFormat("dd.MM HH:mm", Locale.getDefault()) }
+
+    val q = searchQuery.trim()
+    val filtered = remember(history, q) {
+        if (q.isEmpty()) history else history.filter {
+            sheetMatches(it.title, q) || sheetMatches(it.url, q)
+        }
+    }
+
+    LaunchedEffect(filtered.size) {
+        filtered.take(25).forEach { FaviconManager.requestIcon(context, it.url, persist = true) }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .fillMaxHeight(0.84f)
+            .padding(horizontal = 16.dp)
+            .padding(bottom = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(s.historyTitle, color = colors.onSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            if (history.isNotEmpty()) {
+                TextButton(onClick = onClearHistory) {
+                    Text(s.clear, color = colors.error, fontSize = 12.sp)
+                }
+            }
+        }
+
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = { Text(if (s.isTurkish) "Geçmişte ara" else "Search history", fontSize = 13.sp) },
+            leadingIcon = { Icon(Icons.Rounded.Search, null, modifier = Modifier.size(18.dp)) },
+            trailingIcon = {
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { searchQuery = "" }) {
+                        Icon(Icons.Rounded.Close, s.clear, modifier = Modifier.size(16.dp))
+                    }
+                }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (q.isEmpty() && recentlyClosed.isNotEmpty()) {
+                item(key = "sec_closed") {
+                    Text(s.recentlyClosedTitle, color = colors.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                items(recentlyClosed.take(5), key = { "rc_${it.id}" }) { c ->
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onRestoreClosed(c) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.primary.copy(alpha = 0.12f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.Restore, null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(c.title, color = colors.onSurface, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(extractHostLabel(c.url, s.addressPlaceholder), color = colors.onSurfaceVariant, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+                item(key = "sec_hist") {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = colors.outline.copy(alpha = 0.25f))
+                    Text(s.historyTitle, color = colors.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            if (filtered.isEmpty()) {
+                item(key = "hist_empty") {
+                    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp), contentAlignment = Alignment.Center) {
+                        Text(if (s.isTurkish) "Geçmiş kaydı yok." else "No history entries.", color = colors.onSurfaceVariant, fontSize = 13.sp)
+                    }
+                }
+            } else {
+                items(filtered, key = { "h_${it.id}" }) { h ->
+                    val icon = FaviconManager.getIcon(h.url)
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenUrl(h.url, false) },
+                        shape = RoundedCornerShape(13.dp),
+                        color = colors.surfaceVariant.copy(alpha = 0.55f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (icon != null) {
+                                Image(icon, null, modifier = Modifier.size(22.dp).clip(RoundedCornerShape(5.dp)))
+                            } else {
+                                Icon(Icons.Rounded.History, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(h.title, color = colors.onSurface, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    text = "${extractHostLabel(h.url, h.url)} • ${fmt.format(Date(h.visitedAt))}",
+                                    color = colors.onSurfaceVariant,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(onClick = { onDeleteItem(h) }, modifier = Modifier.size(28.dp)) {
+                                Icon(Icons.Rounded.Close, s.remove, tint = colors.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SiteShieldSheet(
+    s: WolfStrings,
+    activeTab: BrowserTab,
+    existingOverride: SitePermissionOverride?,
+    onSaveOverride: (SitePermissionOverride) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val url = activeTab.url.value
+    val domain = normalizeDomain(url)
+    val isHttps = url.startsWith("https://", true)
+    val blocked = activeTab.blockedTrackerCount.intValue
+    val categories = activeTab.blockedCategories.value
+
+    var desktopOpt by remember(domain, existingOverride) { mutableStateOf(existingOverride?.desktopMode) }
+    var trackingOpt by remember(domain, existingOverride) { mutableStateOf(existingOverride?.trackingProtection) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 18.dp)
+            .padding(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = if (isHttps) Icons.Rounded.Lock else Icons.Rounded.Warning,
+                contentDescription = null,
+                tint = if (isHttps) colors.primary else colors.error,
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(s.siteShieldTitle, color = colors.onSurface, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text(domain.ifBlank { url }, color = colors.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = colors.surfaceVariant.copy(alpha = 0.6f),
+            border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.25f))
+        ) {
+            Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Shield, null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("${s.blockedTrackersLabel}: $blocked", color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Text(
+                    text = if (isHttps) {
+                        if (s.isTurkish) "Bağlantı şifreli." else "Connection is encrypted."
+                    } else {
+                        if (s.isTurkish) "Bağlantı şifreli değil." else "Connection is not encrypted."
+                    },
+                    color = colors.onSurfaceVariant,
+                    fontSize = 12.sp
+                )
+                if (categories.isNotEmpty()) {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = colors.outline.copy(alpha = 0.22f))
+                    categories.entries.sortedByDescending { it.value }.forEach { (cat, count) ->
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            Text(cat, color = colors.onSurface, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                            Text("$count", color = colors.primary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (domain.isNotBlank()) {
+            TriStateOverrideRow(
+                s = s,
+                title = s.trackingTitle,
+                value = trackingOpt,
+                onChange = { next ->
+                    trackingOpt = next
+                    onSaveOverride(
+                        SitePermissionOverride(
+                            domain = domain,
+                            desktopMode = desktopOpt,
+                            jsEnabled = existingOverride?.jsEnabled,
+                            trackingProtection = next,
+                            blockCookies = existingOverride?.blockCookies
+                        )
+                    )
+                }
+            )
+            TriStateOverrideRow(
+                s = s,
+                title = s.desktop,
+                value = desktopOpt,
+                onChange = { next ->
+                    desktopOpt = next
+                    onSaveOverride(
+                        SitePermissionOverride(
+                            domain = domain,
+                            desktopMode = next,
+                            jsEnabled = existingOverride?.jsEnabled,
+                            trackingProtection = trackingOpt,
+                            blockCookies = existingOverride?.blockCookies
+                        )
+                    )
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun TriStateOverrideRow(
+    s: WolfStrings,
+    title: String,
+    value: Boolean?,
+    onChange: (Boolean?) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(title, color = colors.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = value == null,
+                onClick = { onChange(null) },
+                label = { Text(if (s.isTurkish) "Varsayılan" else "Default", fontSize = 12.sp) }
+            )
+            FilterChip(
+                selected = value == true,
+                onClick = { onChange(true) },
+                label = { Text(if (s.isTurkish) "Açık" else "On", fontSize = 12.sp) }
+            )
+            FilterChip(
+                selected = value == false,
+                onClick = { onChange(false) },
+                label = { Text(if (s.isTurkish) "Kapalı" else "Off", fontSize = 12.sp) }
+            )
+        }
+    }
+}
+
+@Composable
+fun BurnConfirmDialog(
+    s: WolfStrings,
+    onDismiss: () -> Unit,
+    onConfirm: (closeTabs: Boolean, clearHistory: Boolean, clearCache: Boolean) -> Unit
+) {
+    var closeTabs by remember { mutableStateOf(true) }
+    var clearHistory by remember { mutableStateOf(true) }
+    var clearCache by remember { mutableStateOf(true) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.LocalFireDepartment, null, tint = MaterialTheme.colorScheme.error)
+                Spacer(Modifier.width(8.dp))
+                Text(s.burnTitle)
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable { clearCache = !clearCache },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(checked = clearCache, onCheckedChange = { clearCache = it })
+                    Text(if (s.isTurkish) "Çerezler ve önbellek" else "Cookies and cache", fontSize = 13.sp)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable { clearHistory = !clearHistory },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(checked = clearHistory, onCheckedChange = { clearHistory = it })
+                    Text(if (s.isTurkish) "Geçmiş ve son kapatılanlar" else "History and recently closed", fontSize = 13.sp)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable { closeTabs = !closeTabs },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(checked = closeTabs, onCheckedChange = { closeTabs = it })
+                    Text(if (s.isTurkish) "Açık sekmeleri kapat" else "Close all tabs", fontSize = 13.sp)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(closeTabs, clearHistory, clearCache) },
+                enabled = closeTabs || clearHistory || clearCache
+            ) {
+                Text(s.burnTitle)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(s.cancel) }
+        }
+    )
+}
+
+@Composable
+fun ExtensionsSheet(
+    s: WolfStrings,
+    manager: ExtensionManager,
+    onOpenFirefoxStore: () -> Unit,
+    onPickLocalXpi: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    var showManualUrl by remember { mutableStateOf(false) }
+    var installInput by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .fillMaxHeight(0.84f)
+            .padding(horizontal = 18.dp)
+            .padding(bottom = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(s.extensions, color = colors.onSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            TextButton(onClick = { manager.refresh() }) { Text(s.refresh) }
+        }
+
+        Button(
+            onClick = onOpenFirefoxStore,
+            enabled = !manager.isBusy.value,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(Icons.Rounded.Storefront, null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(s.openFirefoxStore)
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = onPickLocalXpi,
+                enabled = !manager.isBusy.value,
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(Icons.Rounded.FolderOpen, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(s.pickLocalXpi, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            TextButton(onClick = { showManualUrl = !showManualUrl }) {
+                Text(s.manualUrlToggle, fontSize = 12.sp)
+            }
+        }
+
+        if (showManualUrl) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = installInput,
+                    onValueChange = { installInput = it },
+                    placeholder = { Text(s.manualUrlHint, fontSize = 12.sp) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Uri
+                    ),
+                    modifier = Modifier.weight(1f)
+                )
+                Button(
+                    onClick = {
+                        if (installInput.isNotBlank()) {
+                            manager.installFromUrl(installInput)
+                            installInput = ""
+                        }
+                    },
+                    enabled = !manager.isBusy.value && installInput.isNotBlank()
+                ) {
+                    Text(s.installFromUrl, fontSize = 12.sp)
+                }
+            }
+        }
+
+        if (manager.isBusy.value) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+
+        val statusMsg = manager.message.value
+        if (!statusMsg.isNullOrBlank()) {
+            Surface(shape = RoundedCornerShape(12.dp), color = colors.primary.copy(alpha = 0.14f)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(statusMsg, color = colors.onSurface, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    IconButton(onClick = { manager.message.value = null }, modifier = Modifier.size(24.dp)) {
+                        Icon(Icons.Rounded.Close, s.close, tint = colors.onSurfaceVariant, modifier = Modifier.size(15.dp))
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(color = colors.outline.copy(alpha = 0.25f))
+
+        if (manager.extensions.isEmpty()) {
+            Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                Text(s.noExtensionsInstalled, color = colors.onSurfaceVariant, fontSize = 13.sp)
+            }
+        } else {
+            LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(manager.extensions, key = { it.id }) { ext ->
+                    val icon = manager.icons[ext.id]
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.surfaceVariant.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.3f))
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (icon != null) {
+                                Image(icon, null, modifier = Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)))
+                            } else {
+                                Icon(Icons.Rounded.Extension, null, tint = colors.primary, modifier = Modifier.size(30.dp))
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = ext.metaData.name ?: ext.id,
+                                    color = colors.onSurface,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text("v${ext.metaData.version ?: "?"}", color = colors.onSurfaceVariant, fontSize = 11.sp)
+                            }
+                            Switch(checked = ext.metaData.enabled, onCheckedChange = { manager.toggleEnabled(ext, it) })
+                            IconButton(onClick = { manager.uninstall(ext) }) {
+                                Icon(Icons.Rounded.Delete, s.remove, tint = colors.error, modifier = Modifier.size(19.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun DownloadsSheet(s: WolfStrings, downloadHelper: DownloadHelper) {
+    val colors = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .fillMaxHeight(0.75f)
+            .padding(horizontal = 18.dp)
+            .padding(bottom = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(s.downloads, color = colors.onSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        if (downloadHelper.entries.isEmpty()) {
+            Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                Text(s.downloadsEmpty, color = colors.onSurfaceVariant, fontSize = 13.sp)
+            }
+        } else {
+            LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(downloadHelper.entries, key = { it.id }) { entry ->
+                    DownloadItemCard(
+                        s = s,
+                        entry = entry,
+                        onCancel = { downloadHelper.cancelDownload(entry) },
+                        onOpen = { downloadHelper.openDownloadedFile(entry) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DownloadItemCard(
+    s: WolfStrings,
+    entry: DownloadEntry,
+    onCancel: () -> Unit,
+    onOpen: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val done = entry.downloadedBytes.value
+    val total = entry.totalBytes
+    val status = entry.status.value
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = colors.surfaceVariant.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.3f))
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(entry.fileName, color = colors.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val info = when (status) {
+                        DownloadStatus.DOWNLOADING -> if (total > 0L) "${formatByteSize(done)} / ${formatByteSize(total)}" else formatByteSize(done)
+                        DownloadStatus.COMPLETED -> "${s.downloadCompleted} - ${formatByteSize(done)}"
+                        DownloadStatus.CANCELED -> s.downloadCanceled
+                        DownloadStatus.FAILED -> entry.message.value.ifBlank { s.downloadFailed }
+                    }
+                    Text(info, color = colors.onSurfaceVariant, fontSize = 11.sp)
+                }
+                when (status) {
+                    DownloadStatus.DOWNLOADING -> IconButton(onClick = onCancel) {
+                        Icon(Icons.Rounded.Close, s.cancel, tint = colors.error)
+                    }
+                    DownloadStatus.COMPLETED -> IconButton(onClick = onOpen) {
+                        Icon(Icons.Rounded.OpenInNew, s.open, tint = colors.primary)
+                    }
+                    else -> Unit
+                }
+            }
+            if (status == DownloadStatus.DOWNLOADING) {
+                if (total > 0L) {
+                    LinearProgressIndicator(progress = { (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ExtensionPopupSheet(
+    s: WolfStrings,
+    popup: ExtensionPopupState,
+    onDismiss: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colors.surface
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().fillMaxHeight(0.75f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(popup.title, color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, s.close) }
+            }
+            AndroidView(
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                factory = { ctx ->
+                    GeckoView(ctx).apply {
+                        applyTextureViewBackend(this)
+                        setSession(popup.session)
+                    }
+                },
+                update = { view ->
+                    if (view.session !== popup.session) {
+                        if (view.session != null) runCatching { view.releaseSession() }
+                        view.setSession(popup.session)
+                    }
+                },
+                onRelease = { view ->
+                    if (view.session != null) runCatching { view.releaseSession() }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+fun InstallPromptDialog(s: WolfStrings, request: InstallPromptRequest) {
+    var allowPrivate by remember(request) { mutableStateOf(false) }
+    var allowDataCollection by remember(request) { mutableStateOf(false) }
+
+    val dialogTitle = when (request.kind) {
+        ExtensionPromptKind.INSTALL -> s.installExtensionTitle
+        ExtensionPromptKind.UPDATE -> if (s.isTurkish) "Eklenti güncellensin mi?" else "Update extension?"
+        ExtensionPromptKind.OPTIONAL -> if (s.isTurkish) "Ek izin istendi" else "Additional permissions requested"
+        ExtensionPromptKind.DATA_COLLECTION -> if (s.isTurkish) "Veri toplama izni" else "Data collection permission"
+    }
+    val originsLabel = if (s.isTurkish) "Site erişimi" else "Site access"
+    val dataLabel = if (s.isTurkish) "Veri toplama" else "Data collection"
+    val allowDataLabel = if (s.isTurkish) "Veri toplamaya izin ver" else "Allow data collection"
+    val confirmLabel = when (request.kind) {
+        ExtensionPromptKind.INSTALL -> s.installAction
+        else -> if (s.isTurkish) "İzin Ver" else "Allow"
+    }
+
+    AlertDialog(
+        onDismissRequest = { request.onDecision(false, false, false) },
+        title = { Text(dialogTitle) },
+        text = {
+            Column(
+                modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(text = request.extension.metaData.name ?: request.extension.id, fontWeight = FontWeight.SemiBold)
+                if (request.permissions.isNotEmpty()) {
+                    Text(text = "${s.permissionsLabel}: ${request.permissions.joinToString(", ")}", fontSize = 12.sp)
+                }
+                if (request.origins.isNotEmpty()) {
+                    Text(text = "$originsLabel: ${request.origins.joinToString(", ")}", fontSize = 12.sp)
+                }
+                if (request.dataPermissions.isNotEmpty()) {
+                    Text(text = "$dataLabel: ${request.dataPermissions.joinToString(", ")}", fontSize = 12.sp)
+                }
+                if (request.kind == ExtensionPromptKind.INSTALL || request.kind == ExtensionPromptKind.UPDATE) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(s.allowInPrivate, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        Switch(checked = allowPrivate, onCheckedChange = { allowPrivate = it })
+                    }
+                }
+                if (request.dataPermissions.isNotEmpty() && request.kind != ExtensionPromptKind.DATA_COLLECTION) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(allowDataLabel, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        Switch(checked = allowDataCollection, onCheckedChange = { allowDataCollection = it })
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val dataGranted = if (request.kind == ExtensionPromptKind.DATA_COLLECTION) true else allowDataCollection
+                    request.onDecision(true, allowPrivate, dataGranted)
+                }
+            ) { Text(confirmLabel) }
+        },
+        dismissButton = {
+            TextButton(onClick = { request.onDecision(false, false, false) }) { Text(s.cancel) }
+        }
+    )
+}
+
+@Composable
+fun DownloadChooserDialog(
+    s: WolfStrings,
+    pending: PendingDownload,
+    downloadHelper: DownloadHelper
+) {
+    AlertDialog(
+        onDismissRequest = { downloadHelper.dismissPending() },
+        title = { Text(s.downloadChoiceTitle) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(pending.fileName, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (pending.contentLength > 0L) {
+                    Text("${s.downloadSizeLabel}: ${formatByteSize(pending.contentLength)}", fontSize = 12.sp)
+                }
+                Button(onClick = { downloadHelper.startInternalDownload(pending) }, modifier = Modifier.fillMaxWidth()) {
+                    Text(s.downloadInternalBtn)
+                }
+                if (downloadHelper.isOneDmInstalled()) {
+                    OutlinedButton(
+                        onClick = {
+                            downloadHelper.openInExternalManager(
+                                pending,
+                                listOf("idm.internet.download.manager.plus", "idm.internet.download.manager", "idm.internet.download.manager.adm.lite"),
+                                "1DM"
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("1DM") }
+                }
+                if (downloadHelper.isAdmInstalled()) {
+                    OutlinedButton(
+                        onClick = {
+                            downloadHelper.openInExternalManager(pending, listOf("com.dv.adm.pay", "com.dv.adm"), "ADM")
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("ADM") }
+                }
+                OutlinedButton(onClick = { downloadHelper.openSystemChooser(pending) }, modifier = Modifier.fillMaxWidth()) {
+                    Text(s.downloadOtherBtn)
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = { downloadHelper.dismissPending() }) { Text(s.cancel) }
+        }
+    )
+}
+
+@Composable
+fun AppLinkPickerDialog(
+    s: WolfStrings,
+    url: String,
+    matches: List<ExternalAppMatch>,
+    onPick: (ExternalAppMatch) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(s.openInAppTitle) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(extractHostLabel(url, s.addressPlaceholder), fontSize = 12.sp)
+                matches.forEach { match ->
+                    Surface(
+                        modifier = Modifier.fillMaxWidth().clickable { onPick(match) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                    ) {
+                        Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Image(match.icon, null, modifier = Modifier.size(28.dp).clip(RoundedCornerShape(7.dp)))
+                            Spacer(Modifier.width(10.dp))
+                            Text(match.label, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text(s.close) } }
+    )
+}
+
+===== app\build.gradle.kts =====
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+
+val geckoVer = (project.findProperty("geckoVersion") as String?)?.takeIf { it.isNotBlank() && it != "AUTO" }
+    ?: error("geckoVersion tanimli degil. gradle.properties dosyasina veya -PgeckoVersion parametresine surum ekleyin.")
+val appVerCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 1
+val appVerName = (project.findProperty("appVersionName") as String?)?.takeIf { it.isNotBlank() } ?: "1.0.0"
+
+android {
+    namespace = "com.wolfbrowser.app"
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = "com.wolfbrowser.app"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = appVerCode
+        versionName = appVerName
+
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
+
+        buildConfigField("String", "GITHUB_REPO", "\"KeremDgGG/WolfBrowser\"")
+    }
+
+    androidResources {
+        localeFilters += listOf("tr", "en")
+    }
+
+    signingConfigs {
+        create("release") {
+            val keystoreFile = rootProject.file("wolf-release.jks")
+            if (keystoreFile.exists()) {
+                storeFile = keystoreFile
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            signingConfig = signingConfigs.getByName("release")
+        }
+        debug {
+            applicationIdSuffix = ".debug"
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+
+    packaging {
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
+dependencies {
+    implementation(platform("androidx.compose:compose-bom:2025.02.00"))
+    implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.activity:activity-compose:1.10.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-graphics")
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-extended")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("org.mozilla.geckoview:geckoview-arm64-v8a:$geckoVer")
+}
+

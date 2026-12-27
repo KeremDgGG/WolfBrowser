@@ -30,6 +30,7 @@ import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.URLDecoder
+import java.util.Locale
 import java.util.UUID
 
 enum class DownloadStatus { DOWNLOADING, COMPLETED, FAILED, CANCELED }
@@ -328,7 +329,7 @@ class DownloadHelper(
     private fun guessMimeType(response: WebResponse, fileName: String): String {
         val headerMime = headerValue(response.headers, "content-type")?.substringBefore(';')?.trim()
         if (!headerMime.isNullOrBlank() && headerMime != "application/octet-stream") return headerMime
-        val ext = fileName.substringAfterLast('.', "").lowercase()
+        val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
         val mapped = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
         return mapped ?: headerMime ?: "application/octet-stream"
     }

@@ -60,67 +60,66 @@ class WolfApp : Application() {
             runCatching { settings.fontSizeFactor = prefs.fontSizePercent / 100f }
 
             val httpsVal = if (prefs.httpsOnlyMode) {
-                resolveStaticInt(
-                    GeckoRuntimeSettings::class.java,
-                    listOf("HTTPS_ONLY"),
-                    2
-                )
+                resolveStaticIntOrNull(GeckoRuntimeSettings::class.java, listOf("HTTPS_ONLY"))
             } else {
-                resolveStaticInt(
-                    GeckoRuntimeSettings::class.java,
-                    listOf("ALLOW_ALL"),
-                    0
-                )
+                resolveStaticIntOrNull(GeckoRuntimeSettings::class.java, listOf("ALLOW_ALL"))
             }
             invokeAnyIntSetter(settings, listOf("setAllowInsecureConnections", "allowInsecureConnections"), httpsVal)
 
             val colorSchemeVal = if (prefs.forceDarkWeb) {
-                resolveStaticInt(
-                    GeckoRuntimeSettings::class.java,
-                    listOf("COLOR_SCHEME_DARK"),
-                    1
-                )
+                resolveStaticIntOrNull(GeckoRuntimeSettings::class.java, listOf("COLOR_SCHEME_DARK"))
             } else {
-                resolveStaticInt(
-                    GeckoRuntimeSettings::class.java,
-                    listOf("COLOR_SCHEME_SYSTEM"),
-                    -1
-                )
+                resolveStaticIntOrNull(GeckoRuntimeSettings::class.java, listOf("COLOR_SCHEME_SYSTEM"))
             }
             invokeAnyIntSetter(settings, listOf("setPreferredColorScheme", "preferredColorScheme"), colorSchemeVal)
 
-            invokeAnyBoolSetter(settings, listOf("setGlobalPrivacyControl", "globalPrivacyControl"), prefs.doNotTrack)
+            val gpcApplied = invokeAnyBoolSetter(
+                settings,
+                listOf("setGlobalPrivacyControl", "globalPrivacyControl"),
+                prefs.doNotTrack,
+                warnOnMiss = false
+            )
+
             val cookieBannerMode = if (prefs.cookieBannerBlock) {
-                resolveStaticInt(
+                resolveStaticIntOrNull(
                     GeckoRuntimeSettings::class.java,
-                    listOf("COOKIE_BANNER_MODE_REJECT", "COOKIE_BANNER_MODE_REJECT_OR_ACCEPT"),
-                    1
+                    listOf("COOKIE_BANNER_MODE_REJECT_ONLY", "COOKIE_BANNER_MODE_REJECT", "COOKIE_BANNER_MODE_REJECT_OR_ACCEPT")
                 )
             } else {
-                resolveStaticInt(
+                resolveStaticIntOrNull(
                     GeckoRuntimeSettings::class.java,
-                    listOf("COOKIE_BANNER_MODE_DISABLED"),
-                    0
+                    listOf("COOKIE_BANNER_MODE_DISABLED")
                 )
             }
             invokeAnyIntSetter(settings, listOf("setCookieBannerMode", "cookieBannerMode"), cookieBannerMode)
 
             runCatching {
                 val cbSettings = settings.javaClass.getMethod("getContentBlocking").invoke(settings) ?: return@runCatching
+                if (!gpcApplied) {
+                    invokeAnyBoolSetter(
+                        cbSettings,
+                        listOf("setGlobalPrivacyControl", "globalPrivacyControl"),
+                        prefs.doNotTrack
+                    )
+                }
+
                 val etpClass = runCatching { Class.forName("org.mozilla.geckoview.ContentBlocking\$EtpLevel") }.getOrNull()
                 val cookieClass = runCatching { Class.forName("org.mozilla.geckoview.ContentBlocking\$CookieBehavior") }.getOrNull()
 
                 val etpLevel = when {
-                    !prefs.trackingProtection -> resolveStaticInt(etpClass, listOf("NONE"), 0)
-                    prefs.strictTrackingMode -> resolveStaticInt(etpClass, listOf("STRICT"), 2)
-                    else -> resolveStaticInt(etpClass, listOf("DEFAULT"), 1)
+                    !prefs.trackingProtection -> resolveStaticIntOrNull(etpClass, listOf("NONE"))
+                    prefs.strictTrackingMode -> resolveStaticIntOrNull(etpClass, listOf("STRICT"))
+                    else -> resolveStaticIntOrNull(etpClass, listOf("DEFAULT"))
                 }
                 invokeAnyIntSetter(cbSettings, listOf("setEnhancedTrackingProtectionLevel", "enhancedTrackingProtectionLevel"), etpLevel)
 
                 val cookieBehavior = when {
-                    prefs.trackingProtection && prefs.strictTrackingMode -> resolveStaticInt(cookieClass, listOf("ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS", "ACCEPT_NON_TRACKERS", "ACCEPT_FIRST_PARTY"), 3)
-                    !prefs.thirdPartyCookies -> resolveStaticInt(cookieClass, listOf("ACCEPT_FIRST_PARTY", "ACCEPT_NON_TRACKERS"), 1)
-                    else -> resolveStaticInt(cookieClass, listOf("ACCEPT_ALL"), 0)
+                    prefs.trackingProtection && prefs.strictTrackingMode ->
+                        resolveStaticIntOrNull(cookieClass, listOf("ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS", "ACCEPT_NON_TRACKERS", "ACCEPT_FIRST_PARTY"))
+                    !prefs.thirdPartyCookies ->
+                        resolveStaticIntOrNull(cookieClass, listOf("ACCEPT_FIRST_PARTY", "ACCEPT_NON_TRACKERS"))
+                    else ->
+                        resolveStaticIntOrNull(cookieClass, listOf("ACCEPT_ALL"))
                 }
                 invokeAnyIntSetter(cbSettings, listOf("setCookieBehavior", "cookieBehavior"), cookieBehavior)
             }.onFailure {
@@ -132,14 +131,14 @@ class WolfApp : Application() {
                 runCatching { Class.forName("org.mozilla.geckoview.GeckoSessionSettings") }.getOrNull()
             )
             val autoplayVal = if (prefs.blockAutoplay) {
-                resolveStaticIntAcross(autoplayClasses, listOf("AUTOPLAY_DEFAULT_BLOCKED"), 1)
+                resolveStaticIntAcrossOrNull(autoplayClasses, listOf("AUTOPLAY_DEFAULT_BLOCKED"))
             } else {
-                resolveStaticIntAcross(autoplayClasses, listOf("AUTOPLAY_DEFAULT_ALLOWED"), 0)
+                resolveStaticIntAcrossOrNull(autoplayClasses, listOf("AUTOPLAY_DEFAULT_ALLOWED"))
             }
             invokeAnyIntSetter(settings, listOf("setAutoplayDefault", "autoplayDefault"), autoplayVal)
         }
 
-        private fun resolveStaticInt(clazz: Class<*>?, names: List<String>, fallback: Int): Int {
+        private fun resolveStaticIntOrNull(clazz: Class<*>?, names: List<String>): Int? {
             if (clazz != null) {
                 for (name in names) {
                     runCatching {
@@ -147,11 +146,11 @@ class WolfApp : Application() {
                     }
                 }
             }
-            Log.w("WolfApp", "Sabit bulunamadi: ${clazz?.name} $names (fallback=$fallback)")
-            return fallback
+            Log.w("WolfApp", "Sabit bulunamadi, ayar atlandi: ${clazz?.name} $names")
+            return null
         }
 
-        private fun resolveStaticIntAcross(classes: List<Class<*>>, names: List<String>, fallback: Int): Int {
+        private fun resolveStaticIntAcrossOrNull(classes: List<Class<*>>, names: List<String>): Int? {
             for (clazz in classes) {
                 for (name in names) {
                     runCatching {
@@ -159,8 +158,8 @@ class WolfApp : Application() {
                     }
                 }
             }
-            Log.w("WolfApp", "Sabit bulunamadi: ${classes.map { it.name }} $names (fallback=$fallback)")
-            return fallback
+            Log.w("WolfApp", "Sabit bulunamadi, ayar atlandi: ${classes.map { it.name }} $names")
+            return null
         }
 
         private fun invokeBoolSetter(target: Any, name: String, value: Boolean) {
@@ -179,18 +178,27 @@ class WolfApp : Application() {
             }
         }
 
-        private fun invokeAnyBoolSetter(target: Any, names: List<String>, value: Boolean) {
+        private fun invokeAnyBoolSetter(
+            target: Any,
+            names: List<String>,
+            value: Boolean,
+            warnOnMiss: Boolean = true
+        ): Boolean {
             for (name in names) {
                 val ok = runCatching {
                     target.javaClass.getMethod(name, Boolean::class.javaPrimitiveType).invoke(target, value)
                     true
                 }.getOrDefault(false)
-                if (ok) return
+                if (ok) return true
             }
-            Log.w("WolfApp", "Ayar metodu bulunamadi: $names (deger=$value)")
+            if (warnOnMiss) {
+                Log.w("WolfApp", "Ayar metodu bulunamadi: $names (deger=$value)")
+            }
+            return false
         }
 
-        private fun invokeAnyIntSetter(target: Any, names: List<String>, value: Int) {
+        private fun invokeAnyIntSetter(target: Any, names: List<String>, value: Int?) {
+            if (value == null) return
             for (name in names) {
                 val ok = runCatching {
                     target.javaClass.getMethod(name, Int::class.javaPrimitiveType).invoke(target, value)

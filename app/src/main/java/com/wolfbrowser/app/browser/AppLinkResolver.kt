@@ -14,6 +14,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 data class ExternalAppMatch(
     val packageName: String,
@@ -108,7 +109,7 @@ object AppLinkResolver {
     }.getOrDefault(false)
 
     private fun preferredPackagesForHost(host: String): List<String> {
-        val clean = host.lowercase()
+        val clean = host.lowercase(Locale.ROOT)
         return knownHostPackages
             .filter { (domain, _) -> clean == domain || clean.endsWith(".$domain") }
             .flatMap { it.second }
@@ -126,7 +127,7 @@ object AppLinkResolver {
 
         val candidates = buildList {
             add(url)
-            val lower = url.lowercase()
+            val lower = url.lowercase(Locale.ROOT)
             if (lower.contains("://m.youtube.com")) {
                 add(url.replaceFirst("://m.youtube.com", "://www.youtube.com", ignoreCase = true))
             }

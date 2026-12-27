@@ -33,6 +33,13 @@ import java.lang.reflect.Type
 import java.lang.reflect.WildcardType
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.ArrayDeque
+import java.util.Locale
+import java.util.WeakHashMap
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 data class ExtensionActionState(
     val extensionId: String,
@@ -42,11 +49,15 @@ data class ExtensionActionState(
     val action: WebExtension.Action
 )
 
+enum class ExtensionPromptKind { INSTALL, UPDATE, OPTIONAL, DATA_COLLECTION }
+
 data class InstallPromptRequest(
     val extension: WebExtension,
+    val kind: ExtensionPromptKind,
     val permissions: List<String>,
     val origins: List<String>,
-    val onDecision: (allow: Boolean, allowPrivate: Boolean) -> Unit
+    val dataPermissions: List<String>,
+    val onDecision: (allow: Boolean, allowPrivate: Boolean, allowDataCollection: Boolean) -> Unit
 )
 
 data class ExtensionPopupState(
@@ -59,6 +70,7 @@ class ExtensionManager(
     private val runtime: GeckoRuntime,
     private val stringsProvider: () -> WolfStrings,
     private val isPrivateProvider: () -> Boolean,
+    private val activeSessionProvider: () -> GeckoSession? = { null },
     private val onOpenTabUrl: (String, Boolean) -> GeckoSession
 ) {
     private val controller: WebExtensionController = runtime.webExtensionController
@@ -72,12 +84,49 @@ class ExtensionManager(
     val message = mutableStateOf<String?>(null)
     val pendingInstallPrompt = mutableStateOf<InstallPromptRequest?>(null)
     val activePopup = mutableStateOf<ExtensionPopupState?>(null)
-    @Volatile
-    private var installCanceledByUser = false
+
+    private val installSeq = AtomicLong(0L)
+    private val currentInstallId = AtomicLong(0L)
+    private val canceledInstallIds = ConcurrentHashMap.newKeySet<Long>()
+    private val activeInstallOps = AtomicInteger(0)
+    private val promptQueue = ArrayDeque<InstallPromptRequest>()
+    private val defaultActions = mutableMapOf<String, WebExtension.Action>()
+    private val sessionActions = WeakHashMap<GeckoSession, MutableMap<String, WebExtension.Action>>()
+    private val defaultIcons = mutableMapOf<String, ImageBitmap>()
 
     init {
         installVersionSafePromptDelegate()
         refresh()
+    }
+
+    private fun beginInstallOp(): Long {
+        val opId = installSeq.incrementAndGet()
+        currentInstallId.set(opId)
+        activeInstallOps.incrementAndGet()
+        mainHandler.post { isBusy.value = true }
+        return opId
+    }
+
+    private fun endInstallOp(opId: Long) {
+        currentInstallId.compareAndSet(opId, 0L)
+        val remaining = activeInstallOps.decrementAndGet().coerceAtLeast(0)
+        mainHandler.post {
+            if (remaining == 0) isBusy.value = false
+        }
+    }
+
+    private fun enqueuePrompt(request: InstallPromptRequest) {
+        mainHandler.post {
+            if (pendingInstallPrompt.value == null) {
+                pendingInstallPrompt.value = request
+            } else {
+                promptQueue.addLast(request)
+            }
+        }
+    }
+
+    private fun advancePromptQueue() {
+        pendingInstallPrompt.value = if (promptQueue.isNotEmpty()) promptQueue.removeFirst() else null
     }
 
     private fun installVersionSafePromptDelegate() {
@@ -92,55 +141,89 @@ class ExtensionManager(
                     "toString" -> "WolfExtensionPromptDelegate"
                     "hashCode" -> System.identityHashCode(proxyRef[0])
                     "equals" -> args?.firstOrNull() === proxyRef[0]
-                    "onInstallPrompt", "onInstallPromptRequest" -> {
+                    "onInstallPrompt", "onInstallPromptRequest", "onUpdatePrompt", "onOptionalPrompt" -> {
                         val ext = args?.firstOrNull() as? WebExtension ?: return@newProxyInstance null
+                        val kind = when (method.name) {
+                            "onUpdatePrompt" -> ExtensionPromptKind.UPDATE
+                            "onOptionalPrompt" -> ExtensionPromptKind.OPTIONAL
+                            else -> ExtensionPromptKind.INSTALL
+                        }
                         val perms = extractStringList(args, 1)
                         val origins = extractStringList(args, 2)
                         val dataPerms = extractStringList(args, 3)
-                        val allPerms = (perms + dataPerms).distinct()
+                        val boundOpId = if (kind == ExtensionPromptKind.INSTALL) currentInstallId.get() else 0L
                         val result = GeckoResult<Any>()
-                        mainHandler.post {
-                            pendingInstallPrompt.value = InstallPromptRequest(
+                        val decided = AtomicBoolean(false)
+                        enqueuePrompt(
+                            InstallPromptRequest(
                                 extension = ext,
-                                permissions = allPerms,
+                                kind = kind,
+                                permissions = perms,
                                 origins = origins,
-                                onDecision = { allow, allowPrivate ->
-                                    pendingInstallPrompt.value = null
-                                    if (!allow) {
-                                        installCanceledByUser = true
-                                        isBusy.value = false
+                                dataPermissions = dataPerms,
+                                onDecision = { allow, allowPrivate, allowData ->
+                                    if (!decided.compareAndSet(false, true)) return@InstallPromptRequest
+                                    advancePromptQueue()
+                                    if (!allow && boundOpId > 0L) {
+                                        canceledInstallIds.add(boundOpId)
                                         message.value = null
-                                    } else {
-                                        installCanceledByUser = false
                                     }
+                                    val grantedData = if (allow && allowData) dataPerms else emptyList()
                                     val targetClass = resolvePromptTargetClass(method.name, method.genericReturnType)
-                                    val value = buildPromptResponse(targetClass, allow, allowPrivate, dataPerms)
+                                    val value = buildPromptResponse(
+                                        target = targetClass,
+                                        allow = allow,
+                                        allowPrivate = if (allow) allowPrivate else false,
+                                        dataPerms = grantedData,
+                                        allowData = allow && allowData
+                                    )
                                     Log.d(
                                         "WolfExt",
-                                        "InstallPrompt karar: method=${method.name} allow=$allow allowPrivate=$allowPrivate target=${targetClass?.name} result=${value?.javaClass?.name}"
+                                        "Prompt karar: method=${method.name} allow=$allow allowPrivate=$allowPrivate allowData=$allowData target=${targetClass?.name} result=${value?.javaClass?.name}"
                                     )
                                     if (value != null) {
                                         result.complete(value)
                                     } else {
-                                        isBusy.value = false
                                         message.value = stringsProvider().extensionFailed
                                         result.completeExceptionally(IllegalStateException(stringsProvider().extensionFailed))
                                     }
                                 }
                             )
-                        }
+                        )
                         result
                     }
-                    "onUpdatePrompt", "onOptionalPrompt" -> {
-                        val targetClass = resolvePromptTargetClass(method.name, method.genericReturnType)
-                        val value = buildPromptResponse(targetClass, allow = true, allowPrivate = true, dataPerms = emptyList())
-                        if (value != null) GeckoResult.fromValue(value) else null
-                    }
                     "onDataCollectionPermissionPrompt", "onDataCollectionPermissionsPrompt" -> {
+                        val ext = args?.firstOrNull() as? WebExtension ?: return@newProxyInstance null
                         val dataPerms = extractStringList(args, 1)
-                        val targetClass = resolvePromptTargetClass(method.name, method.genericReturnType)
-                        val value = buildPromptResponse(targetClass, allow = true, allowPrivate = true, dataPerms = dataPerms)
-                        if (value != null) GeckoResult.fromValue(value) else null
+                        val result = GeckoResult<Any>()
+                        val decided = AtomicBoolean(false)
+                        enqueuePrompt(
+                            InstallPromptRequest(
+                                extension = ext,
+                                kind = ExtensionPromptKind.DATA_COLLECTION,
+                                permissions = emptyList(),
+                                origins = emptyList(),
+                                dataPermissions = dataPerms,
+                                onDecision = { allow, _, _ ->
+                                    if (!decided.compareAndSet(false, true)) return@InstallPromptRequest
+                                    advancePromptQueue()
+                                    val targetClass = resolvePromptTargetClass(method.name, method.genericReturnType)
+                                    val value = buildPromptResponse(
+                                        target = targetClass,
+                                        allow = allow,
+                                        allowPrivate = false,
+                                        dataPerms = if (allow) dataPerms else emptyList(),
+                                        allowData = allow
+                                    )
+                                    if (value != null) {
+                                        result.complete(value)
+                                    } else {
+                                        result.completeExceptionally(IllegalStateException(stringsProvider().extensionFailed))
+                                    }
+                                }
+                            )
+                        )
+                        result
                     }
                     else -> defaultPrimitiveValue(method.returnType)
                 }
@@ -200,7 +283,8 @@ class ExtensionManager(
         params: Array<Class<*>>,
         allow: Boolean,
         allowPrivate: Boolean,
-        dataPerms: List<String>
+        dataPerms: List<String>,
+        allowData: Boolean = allow
     ): Array<Any?>? {
         var boolIdx = 0
         return Array(params.size) { idx ->
@@ -210,17 +294,17 @@ class ExtensionManager(
                     when (boolIdx++) {
                         0 -> allow
                         1 -> allowPrivate
-                        else -> allow
+                        else -> allowData
                     }
                 }
                 p == Array<String>::class.java -> {
-                    if (allow) dataPerms.toTypedArray() else emptyArray<String>()
+                    if (allowData) dataPerms.toTypedArray() else emptyArray<String>()
                 }
                 Set::class.java.isAssignableFrom(p) -> {
-                    if (allow) dataPerms.toSet() else emptySet<String>()
+                    if (allowData) dataPerms.toSet() else emptySet<String>()
                 }
                 List::class.java.isAssignableFrom(p) || Collection::class.java.isAssignableFrom(p) -> {
-                    if (allow) dataPerms else emptyList<String>()
+                    if (allowData) dataPerms else emptyList<String>()
                 }
                 p == Int::class.javaPrimitiveType || p == Int::class.javaObjectType -> 0
                 p == Long::class.javaPrimitiveType || p == Long::class.javaObjectType -> 0L
@@ -234,7 +318,8 @@ class ExtensionManager(
         target: Class<*>,
         allow: Boolean,
         allowPrivate: Boolean,
-        dataPerms: List<String>
+        dataPerms: List<String>,
+        allowData: Boolean = allow
     ): Any? {
         val builderClass = target.declaredClasses.firstOrNull { it.simpleName == "Builder" } ?: return null
         var builder: Any? = builderClass.declaredConstructors
@@ -246,7 +331,7 @@ class ExtensionManager(
             builder = builderClass.declaredConstructors
                 .sortedByDescending { it.parameterTypes.size }
                 .firstNotNullOfOrNull { c ->
-                    val args = buildArgsForParams(c.parameterTypes, allow, allowPrivate, dataPerms) ?: return@firstNotNullOfOrNull null
+                    val args = buildArgsForParams(c.parameterTypes, allow, allowPrivate, dataPerms, allowData) ?: return@firstNotNullOfOrNull null
                     c.isAccessible = true
                     runCatching { c.newInstance(*args) }.getOrNull()
                 }
@@ -261,21 +346,21 @@ class ExtensionManager(
 
         for (m in builderClass.methods) {
             if (!Modifier.isPublic(m.modifiers) || Modifier.isStatic(m.modifiers) || m.parameterTypes.size != 1) continue
-            val lower = m.name.lowercase()
+            val lower = m.name.lowercase(Locale.ROOT)
             val param = m.parameterTypes[0]
             val argValue: Any? = when {
                 param == Boolean::class.javaPrimitiveType || param == Boolean::class.javaObjectType -> when {
                     lower.contains("private") -> allowPrivate
-                    lower.contains("data") || lower.contains("tech") || lower.contains("interact") ||
-                        lower.contains("perm") || lower.contains("allow") || lower.contains("grant") -> allow
+                    lower.contains("data") || lower.contains("tech") || lower.contains("interact") -> allowData
+                    lower.contains("perm") || lower.contains("allow") || lower.contains("grant") -> allow
                     else -> continue
                 }
                 param == Array<String>::class.java && lower.contains("data") ->
-                    if (allow) dataPerms.toTypedArray() else emptyArray<String>()
+                    if (allowData) dataPerms.toTypedArray() else emptyArray<String>()
                 Set::class.java.isAssignableFrom(param) && lower.contains("data") ->
-                    if (allow) dataPerms.toSet() else emptySet<String>()
+                    if (allowData) dataPerms.toSet() else emptySet<String>()
                 (List::class.java.isAssignableFrom(param) || Collection::class.java.isAssignableFrom(param)) && lower.contains("data") ->
-                    if (allow) dataPerms else emptyList<String>()
+                    if (allowData) dataPerms else emptyList<String>()
                 else -> continue
             }
             val updated = runCatching { m.invoke(builder, argValue) }.getOrNull()
@@ -294,7 +379,8 @@ class ExtensionManager(
         target: Class<*>?,
         allow: Boolean,
         allowPrivate: Boolean,
-        dataPerms: List<String>
+        dataPerms: List<String>,
+        allowData: Boolean = allow
     ): Any? {
         if (target == null) return if (allow) AllowOrDeny.ALLOW else AllowOrDeny.DENY
         if (target == AllowOrDeny::class.java || target.simpleName == "AllowOrDeny") {
@@ -318,7 +404,7 @@ class ExtensionManager(
         }
         if (staticMatch != null) return staticMatch
 
-        tryBuilderResponse(target, allow, allowPrivate, dataPerms)?.let {
+        tryBuilderResponse(target, allow, allowPrivate, dataPerms, allowData)?.let {
             if (target.isInstance(it)) return it
         }
 
@@ -329,7 +415,7 @@ class ExtensionManager(
                     .thenByDescending { it.parameterTypes.size }
             )
         for (c in ctors) {
-            val args = buildArgsForParams(c.parameterTypes, allow, allowPrivate, dataPerms) ?: continue
+            val args = buildArgsForParams(c.parameterTypes, allow, allowPrivate, dataPerms, allowData) ?: continue
             c.isAccessible = true
             val instance = runCatching { c.newInstance(*args) }.getOrNull()
             if (instance != null && target.isInstance(instance)) return instance
@@ -337,10 +423,10 @@ class ExtensionManager(
 
         for (m in target.declaredMethods) {
             if (!Modifier.isStatic(m.modifiers) || !target.isAssignableFrom(m.returnType)) continue
-            val lower = m.name.lowercase()
+            val lower = m.name.lowercase(Locale.ROOT)
             if (allow && (lower.contains("deny") || lower.contains("reject") || lower.contains("cancel"))) continue
             if (!allow && (lower.contains("allow") || lower.contains("grant") || lower.contains("accept"))) continue
-            val args = buildArgsForParams(m.parameterTypes, allow, allowPrivate, dataPerms) ?: continue
+            val args = buildArgsForParams(m.parameterTypes, allow, allowPrivate, dataPerms, allowData) ?: continue
             m.isAccessible = true
             val instance = runCatching { m.invoke(null, *args) }.getOrNull()
             if (instance != null && target.isInstance(instance)) return instance
@@ -353,12 +439,12 @@ class ExtensionManager(
             if (instance != null && target.isInstance(instance)) {
                 for (f in target.declaredFields) {
                     if (Modifier.isStatic(f.modifiers)) continue
-                    val lower = f.name.lowercase()
+                    val lower = f.name.lowercase(Locale.ROOT)
                     if (f.type == Boolean::class.javaPrimitiveType || f.type == Boolean::class.javaObjectType) {
                         val v = when {
                             lower.contains("private") -> allowPrivate
-                            lower.contains("perm") || lower.contains("allow") || lower.contains("grant") ||
-                                lower.contains("data") || lower.contains("tech") || lower.contains("interact") -> allow
+                            lower.contains("data") || lower.contains("tech") || lower.contains("interact") -> allowData
+                            lower.contains("perm") || lower.contains("allow") || lower.contains("grant") -> allow
                             else -> continue
                         }
                         f.isAccessible = true
@@ -367,11 +453,11 @@ class ExtensionManager(
                         f.isAccessible = true
                         when {
                             f.type == Array<String>::class.java ->
-                                runCatching { f.set(instance, if (allow) dataPerms.toTypedArray() else emptyArray<String>()) }
+                                runCatching { f.set(instance, if (allowData) dataPerms.toTypedArray() else emptyArray<String>()) }
                             Set::class.java.isAssignableFrom(f.type) ->
-                                runCatching { f.set(instance, if (allow) dataPerms.toSet() else emptySet<String>()) }
+                                runCatching { f.set(instance, if (allowData) dataPerms.toSet() else emptySet<String>()) }
                             List::class.java.isAssignableFrom(f.type) || Collection::class.java.isAssignableFrom(f.type) ->
-                                runCatching { f.set(instance, if (allow) dataPerms else emptyList<String>()) }
+                                runCatching { f.set(instance, if (allowData) dataPerms else emptyList<String>()) }
                         }
                     }
                 }
@@ -398,15 +484,16 @@ class ExtensionManager(
                         val safeList = list.orEmpty()
                         extensions.addAll(safeList)
                         safeList.forEach { attachExtension(it) }
-                        isBusy.value = false
+                        onActiveSessionChanged(activeSessionProvider())
+                        if (activeInstallOps.get() == 0) isBusy.value = false
                     },
                     { err ->
-                        isBusy.value = false
+                        if (activeInstallOps.get() == 0) isBusy.value = false
                         message.value = "${stringsProvider().extensionListError}: ${formatError(err)}"
                     }
                 )
             }.onFailure { err ->
-                isBusy.value = false
+                if (activeInstallOps.get() == 0) isBusy.value = false
                 message.value = "${stringsProvider().extensionListError}: ${formatError(err)}"
             }
         }
@@ -416,7 +503,15 @@ class ExtensionManager(
         val id = ext.id
         runCatching {
             ext.metaData.icon.getBitmap(96).accept({ bmp ->
-                if (bmp != null) icons[id] = bmp.asImageBitmap()
+                if (bmp != null) {
+                    mainHandler.post {
+                        val img = bmp.asImageBitmap()
+                        defaultIcons[id] = img
+                        if (actionStates[id]?.action?.icon == null) {
+                            icons[id] = img
+                        }
+                    }
+                }
             }, {})
         }
 
@@ -426,9 +521,7 @@ class ExtensionManager(
                 session: GeckoSession?,
                 action: WebExtension.Action
             ) {
-                if (session == null || actionStates[id] == null) {
-                    updateActionState(extension, action)
-                }
+                handleActionUpdate(extension, session, action)
             }
 
             override fun onPageAction(
@@ -436,9 +529,7 @@ class ExtensionManager(
                 session: GeckoSession?,
                 action: WebExtension.Action
             ) {
-                if (session == null || actionStates[id] == null) {
-                    updateActionState(extension, action)
-                }
+                handleActionUpdate(extension, session, action)
             }
 
             override fun onTogglePopup(
@@ -457,11 +548,50 @@ class ExtensionManager(
                 source: WebExtension,
                 createDetails: WebExtension.CreateTabDetails
             ): GeckoResult<GeckoSession>? {
-                val url = createDetails.url ?: "wolf://home"
+                val url = createDetails.url?.takeIf { it.isNotBlank() } ?: "wolf://home"
                 val active = createDetails.active ?: true
                 return GeckoResult.fromValue(onOpenTabUrl(url, active))
             }
         })
+    }
+
+    private fun handleActionUpdate(
+        extension: WebExtension,
+        session: GeckoSession?,
+        action: WebExtension.Action
+    ) {
+        mainHandler.post {
+            val id = extension.id
+            if (session == null) {
+                defaultActions[id] = action
+                val active = activeSessionProvider()
+                val hasActiveOverride = active != null && sessionActions[active]?.containsKey(id) == true
+                if (!hasActiveOverride) {
+                    updateActionState(extension, action)
+                }
+            } else {
+                sessionActions.getOrPut(session) { mutableMapOf() }[id] = action
+                if (session === activeSessionProvider()) {
+                    updateActionState(extension, action)
+                }
+            }
+        }
+    }
+
+    fun onActiveSessionChanged(session: GeckoSession?) {
+        mainHandler.post {
+            val overrides = if (session != null) sessionActions[session] else null
+            extensions.forEach { ext ->
+                val id = ext.id
+                val resolved = overrides?.get(id) ?: defaultActions[id]
+                if (resolved != null) {
+                    updateActionState(ext, resolved)
+                } else {
+                    actionStates.remove(id)
+                    defaultIcons[id]?.let { icons[id] = it }
+                }
+            }
+        }
     }
 
     private fun updateActionState(ext: WebExtension, action: WebExtension.Action) {
@@ -474,10 +604,17 @@ class ExtensionManager(
             enabled = action.enabled ?: true,
             action = action
         )
-        runCatching {
-            action.icon?.getBitmap(96)?.accept({ bmp ->
-                if (bmp != null) icons[id] = bmp.asImageBitmap()
-            }, {})
+        val iconAsset = action.icon
+        if (iconAsset != null) {
+            runCatching {
+                iconAsset.getBitmap(96).accept({ bmp ->
+                    if (bmp != null && actionStates[id]?.action === action) {
+                        icons[id] = bmp.asImageBitmap()
+                    }
+                }, {})
+            }
+        } else {
+            defaultIcons[id]?.let { icons[id] = it }
         }
     }
 
@@ -525,13 +662,12 @@ class ExtensionManager(
             message.value = s.extensionInvalidUrl
             return
         }
-        installCanceledByUser = false
+        val opId = beginInstallOp()
         if (normalized.startsWith("file://", true)) {
-            installFileUri(normalized, null)
+            installFileUri(normalized, null, opId)
             return
         }
 
-        isBusy.value = true
         message.value = s.extensionDownloading
 
         scope.launch {
@@ -540,11 +676,11 @@ class ExtensionManager(
             val downloaded = runCatching { downloadXpiWithRedirects(normalized, dest) }
             withContext(Dispatchers.Main) {
                 downloaded.onSuccess {
-                    installFileUri(Uri.fromFile(dest).toString(), dest)
+                    installFileUri(Uri.fromFile(dest).toString(), dest, opId)
                 }.onFailure { err ->
                     dest.delete()
                     Log.e("WolfExt", "XPI indirilemedi ($normalized): ${err.message}", err)
-                    installRemoteDirectFallback(normalized, err)
+                    installRemoteDirectFallback(normalized, err, opId)
                 }
             }
         }
@@ -606,20 +742,20 @@ class ExtensionManager(
         error("Cok fazla yonlendirme / Too many redirects")
     }
 
-    private fun installRemoteDirectFallback(url: String, priorError: Throwable) {
+    private fun installRemoteDirectFallback(url: String, priorError: Throwable, opId: Long) {
         runCatching {
             controller.install(url).accept(
                 { ext ->
-                    isBusy.value = false
+                    canceledInstallIds.remove(opId)
+                    endInstallOp(opId)
                     if (ext != null) {
                         message.value = "${stringsProvider().extensionInstalled}: ${ext.metaData.name ?: ext.id}"
                     }
                     refresh()
                 },
                 { err ->
-                    isBusy.value = false
-                    if (installCanceledByUser) {
-                        installCanceledByUser = false
+                    endInstallOp(opId)
+                    if (canceledInstallIds.remove(opId)) {
                         message.value = null
                     } else {
                         message.value = "${stringsProvider().extensionFailed}: ${formatError(err)} (${formatError(priorError)})"
@@ -627,18 +763,20 @@ class ExtensionManager(
                 }
             )
         }.onFailure { err ->
-            isBusy.value = false
+            endInstallOp(opId)
+            canceledInstallIds.remove(opId)
             message.value = "${stringsProvider().extensionFailed}: ${formatError(err)}"
         }
     }
 
-    private fun installFileUri(fileUri: String, tempFile: File?) {
+    private fun installFileUri(fileUri: String, tempFile: File?, opId: Long) {
         mainHandler.post {
             runCatching {
                 controller.install(fileUri).accept(
                     { ext ->
                         tempFile?.delete()
-                        isBusy.value = false
+                        canceledInstallIds.remove(opId)
+                        endInstallOp(opId)
                         if (ext != null) {
                             message.value = "${stringsProvider().extensionInstalled}: ${ext.metaData.name ?: ext.id}"
                         }
@@ -646,9 +784,8 @@ class ExtensionManager(
                     },
                     { err ->
                         tempFile?.delete()
-                        isBusy.value = false
-                        if (installCanceledByUser) {
-                            installCanceledByUser = false
+                        endInstallOp(opId)
+                        if (canceledInstallIds.remove(opId)) {
                             message.value = null
                         } else {
                             message.value = "${stringsProvider().extensionFailed}: ${formatError(err)}"
@@ -657,7 +794,8 @@ class ExtensionManager(
                 )
             }.onFailure { err ->
                 tempFile?.delete()
-                isBusy.value = false
+                endInstallOp(opId)
+                canceledInstallIds.remove(opId)
                 message.value = "${stringsProvider().extensionFailed}: ${formatError(err)}"
             }
         }
@@ -665,8 +803,7 @@ class ExtensionManager(
 
     fun installFromLocalUri(uri: Uri) {
         val s = stringsProvider()
-        installCanceledByUser = false
-        isBusy.value = true
+        val opId = beginInstallOp()
         message.value = s.extensionDownloading
         scope.launch {
             val cacheDir = File(context.cacheDir, "xpi_imports").apply { mkdirs() }
@@ -678,10 +815,10 @@ class ExtensionManager(
             }
             withContext(Dispatchers.Main) {
                 copied.onSuccess {
-                    installFileUri(Uri.fromFile(dest).toString(), dest)
+                    installFileUri(Uri.fromFile(dest).toString(), dest, opId)
                 }.onFailure { err ->
                     dest.delete()
-                    isBusy.value = false
+                    endInstallOp(opId)
                     message.value = "${stringsProvider().extensionFailed}: ${formatError(err)}"
                 }
             }
@@ -699,16 +836,16 @@ class ExtensionManager(
                 }
                 op.accept(
                     {
-                        isBusy.value = false
+                        if (activeInstallOps.get() == 0) isBusy.value = false
                         refresh()
                     },
                     { err ->
-                        isBusy.value = false
+                        if (activeInstallOps.get() == 0) isBusy.value = false
                         message.value = "${stringsProvider().extensionToggleError}: ${formatError(err)}"
                     }
                 )
             }.onFailure { err ->
-                isBusy.value = false
+                if (activeInstallOps.get() == 0) isBusy.value = false
                 message.value = "${stringsProvider().extensionToggleError}: ${formatError(err)}"
             }
         }
@@ -721,19 +858,22 @@ class ExtensionManager(
             runCatching {
                 controller.uninstall(ext).accept(
                     {
-                        isBusy.value = false
+                        if (activeInstallOps.get() == 0) isBusy.value = false
                         actionStates.remove(ext.id)
                         icons.remove(ext.id)
+                        defaultActions.remove(ext.id)
+                        defaultIcons.remove(ext.id)
+                        sessionActions.values.forEach { it.remove(ext.id) }
                         message.value = "${stringsProvider().extensionRemoved}: $name"
                         refresh()
                     },
                     { err ->
-                        isBusy.value = false
+                        if (activeInstallOps.get() == 0) isBusy.value = false
                         message.value = "${stringsProvider().extensionRemoveError}: ${formatError(err)}"
                     }
                 )
             }.onFailure { err ->
-                isBusy.value = false
+                if (activeInstallOps.get() == 0) isBusy.value = false
                 message.value = "${stringsProvider().extensionRemoveError}: ${formatError(err)}"
             }
         }
@@ -764,9 +904,9 @@ fun normalizeExtensionInstallUrl(raw: String): String? {
 }
 
 fun isXpiDownloadUrl(url: String): Boolean {
-    val lower = url.lowercase()
+    val lower = url.lowercase(Locale.ROOT)
     if (lower.startsWith("moz-extension:") || lower.startsWith("about:")) return false
-    val path = runCatching { Uri.parse(url).path.orEmpty().lowercase() }.getOrDefault(lower)
+    val path = runCatching { Uri.parse(url).path.orEmpty().lowercase(Locale.ROOT) }.getOrDefault(lower)
     return path.endsWith(".xpi") ||
         (lower.contains("addons.mozilla.org") && lower.contains("/downloads/file/")) ||
         (lower.contains("addons.mozilla.org") && lower.contains("/downloads/latest/"))

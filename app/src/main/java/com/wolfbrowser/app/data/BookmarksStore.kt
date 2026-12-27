@@ -3,6 +3,7 @@ package com.wolfbrowser.app.data
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 import java.util.UUID
 
 data class BookmarkEntry(
@@ -62,11 +63,11 @@ object BookmarksStore {
     }
 
     fun merge(existing: List<BookmarkEntry>, incoming: List<BookmarkEntry>): Pair<List<BookmarkEntry>, Int> {
-        val seen = existing.mapTo(mutableSetOf()) { it.url.trim().lowercase() }
+        val seen = existing.mapTo(mutableSetOf()) { it.url.trim().lowercase(Locale.ROOT) }
         val result = existing.toMutableList()
         var added = 0
         for (b in incoming) {
-            val key = b.url.trim().lowercase()
+            val key = b.url.trim().lowercase(Locale.ROOT)
             if (key.isBlank() || (!key.startsWith("http://") && !key.startsWith("https://"))) continue
             if (seen.add(key)) {
                 result.add(b)
@@ -94,7 +95,7 @@ object BookmarksStore {
                     // Chromium / Wolf JSON
                     val url = node.optString("url").trim().ifBlank { node.optString("uri").trim() }
                     val name = node.optString("name").trim().ifBlank { node.optString("title").trim() }
-                    val type = node.optString("type").lowercase()
+                    val type = node.optString("type").lowercase(Locale.ROOT)
                     if (url.startsWith("http://", true) || url.startsWith("https://", true)) {
                         if (type != "folder") {
                             out.add(BookmarkEntry(title = name.ifBlank { url }, url = url, folder = folder))

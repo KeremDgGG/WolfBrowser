@@ -18,6 +18,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.Collections
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 object FaviconManager {
@@ -32,7 +33,7 @@ object FaviconManager {
         if (!rawUrl.startsWith("http://", true) && !rawUrl.startsWith("https://", true)) return null
         return runCatching {
             Uri.parse(rawUrl).host
-                ?.lowercase()
+                ?.lowercase(Locale.ROOT)
                 ?.removePrefix("www.")
                 ?.trim('.')
                 ?.takeIf { it.isNotBlank() }
