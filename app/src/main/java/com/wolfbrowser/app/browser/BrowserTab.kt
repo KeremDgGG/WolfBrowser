@@ -113,7 +113,7 @@ class BrowserTab(
     val groupId = mutableStateOf<String?>(initialGroupId)
     val lastActiveAt = mutableStateOf(System.currentTimeMillis())
     val blockedTrackerCount = mutableIntStateOf(0)
-    val blockedCategories = mutableStateOf>(emptyMap())
+    val blockedCategories = mutableStateOf<Map<String, Int>>(emptyMap())
     val isSleeping = mutableStateOf(false)
     val isSecurePage = mutableStateOf(initialUrl.startsWith("https://", true))
 
