@@ -1363,6 +1363,21 @@ fun WolfBrowserScreen(
         )
     }
 
+    val contextTarget = activeTab.contextTarget.value
+    if (contextTarget != null && !isSettingsOpen) {
+        LinkContextMenu(
+            s = s,
+            runtime = runtime,
+            element = contextTarget,
+            pageUrl = activeTab.url.value,
+            isPrivate = activeTab.isPrivate,
+            downloadHelper = downloadHelper,
+            onOpenUrlInTab = onOpenUrlInTab,
+            onNotify = onNotify,
+            onDismiss = { activeTab.contextTarget.value = null }
+        )
+    }
+
     val pendingDownload = downloadHelper.pendingPrompt.value
     if (pendingDownload != null) {
         DownloadChooserDialog(s = s, pending = pendingDownload, downloadHelper = downloadHelper)

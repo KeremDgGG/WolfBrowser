@@ -102,6 +102,15 @@ class DownloadHelper(
         }
     }
 
+    fun saveDirectly(response: WebResponse, referer: String) {
+        val fileName = guessFileName(response)
+        val mime = guessMimeType(response, fileName)
+        val length = headerValue(response.headers, "content-length")?.toLongOrNull() ?: -1L
+        val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
+        val finalName = if (fileName.contains('.') || extension == null) fileName else "$fileName.$extension"
+        startInternalDownload(PendingDownload(response, referer, finalName, mime, length))
+    }
+
     fun dismissPending() {
         val pending = pendingPrompt.value ?: return
         pendingPrompt.value = null

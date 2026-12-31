@@ -108,6 +108,7 @@ class BrowserTab(
     val desktopMode = mutableStateOf(initialDesktopMode)
     val hasPainted = mutableStateOf(false)
     val pendingPrompt = mutableStateOf<WebPromptRequest?>(null)
+    val contextTarget = mutableStateOf<GeckoSession.ContentDelegate.ContextElement?>(null)
     val awaitingGeckoUri = mutableStateOf(openedByGecko)
 
     val groupId = mutableStateOf<String?>(initialGroupId)
@@ -207,6 +208,19 @@ class BrowserTab(
                 }
             }
 
+            override fun onContextMenu(
+                session: GeckoSession,
+                screenX: Int,
+                screenY: Int,
+                element: GeckoSession.ContentDelegate.ContextElement
+            ) {
+                if (session !== _session.value) return
+                val hasLink = !element.linkUri.isNullOrBlank()
+                val hasMedia = element.type != GeckoSession.ContentDelegate.ContextElement.TYPE_NONE &&
+                    !element.srcUri.isNullOrBlank()
+                if (hasLink || hasMedia) contextTarget.value = element
+            }
+
             override fun onCloseRequest(cbSession: GeckoSession) {
                 if (cbSession !== _session.value) return
                 onCloseRequested(id)
@@ -272,6 +286,7 @@ class BrowserTab(
                 if (url != "about:blank") {
                     pendingPrompt.value?.dismiss()
                     pendingPrompt.value = null
+                    contextTarget.value = null
                     this@BrowserTab.url.value = url
                     this@BrowserTab.isSecurePage.value = url.startsWith("https://", true)
                     progress.intValue = 0

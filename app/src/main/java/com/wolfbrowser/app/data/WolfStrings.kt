@@ -206,7 +206,21 @@ data class WolfStrings(
     val nightFilterTitle: String = "Gece ekran filtresi",
     val siteShieldTitle: String = "Site Kalkanı",
     val blockedTrackersLabel: String = "Engellenen izleyici"
-)
+) {
+    val menuOpenNewTab get() = if (isTurkish) "Yeni sekmede aç" else "Open in new tab"
+    val menuOpenPrivateTab get() = if (isTurkish) "Gizli sekmede aç" else "Open in private tab"
+    val menuCopyLink get() = if (isTurkish) "Bağlantıyı kopyala" else "Copy link"
+    val menuShareLink get() = if (isTurkish) "Bağlantıyı paylaş" else "Share link"
+    val menuDownloadLink get() = if (isTurkish) "Bağlantıyı indir" else "Download link"
+    val menuOpenImage get() = if (isTurkish) "Görseli yeni sekmede aç" else "Open image in new tab"
+    val menuSaveImage get() = if (isTurkish) "Görseli indir" else "Download image"
+    val menuCopyImageAddress get() = if (isTurkish) "Görsel adresini kopyala" else "Copy image address"
+    val menuShareImageAddress get() = if (isTurkish) "Görsel adresini paylaş" else "Share image address"
+    val menuSaveVideo get() = if (isTurkish) "Videoyu indir" else "Download video"
+    val menuSaveAudio get() = if (isTurkish) "Sesi indir" else "Download audio"
+    val menuCopied get() = if (isTurkish) "Kopyalandı" else "Copied"
+    val menuNotDownloadable get() = if (isTurkish) "Bu içerik indirilemiyor" else "This content cannot be downloaded"
+}
 
 private val TurkishStrings = WolfStrings(
     isTurkish = true,
