@@ -11,6 +11,7 @@ import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.MediaSession
+import org.mozilla.geckoview.WebRequestError
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.WebResponse
 import java.lang.reflect.Proxy
@@ -110,6 +111,8 @@ class BrowserTab(
     val hasPainted = mutableStateOf(false)
     val pendingPrompt = mutableStateOf<WebPromptRequest?>(null)
     val isFullScreen = mutableStateOf(false)
+    private var failedUrl: String? = null
+    private var showingError = false
     var videoIsPortrait = false
     val contextTarget = mutableStateOf<GeckoSession.ContentDelegate.ContextElement?>(null)
     val awaitingGeckoUri = mutableStateOf(openedByGecko)
@@ -150,6 +153,19 @@ class BrowserTab(
 
     private fun attachDelegates(target: GeckoSession) {
         target.navigationDelegate = object : GeckoSession.NavigationDelegate {
+            override fun onLoadError(
+                session: GeckoSession,
+                uri: String?,
+                error: WebRequestError
+            ): GeckoResult<String>? {
+                if (session !== _session.value || uri.isNullOrBlank()) return null
+                if (uri.startsWith(ErrorPage.PREFIX)) return null
+                failedUrl = uri
+                this@BrowserTab.url.value = uri
+                isSecurePage.value = false
+                return GeckoResult.fromValue(ErrorPage.build(uri, error.code, isTurkishProvider()))
+            }
+
             override fun onLoadRequest(
                 cbSession: GeckoSession,
                 request: GeckoSession.NavigationDelegate.LoadRequest
@@ -169,7 +185,7 @@ class BrowserTab(
                 hasUserGesture: Boolean
             ) {
                 if (cbSession !== _session.value) return
-                if (!url.isNullOrBlank() && url != "about:blank") {
+                if (!url.isNullOrBlank() && url != "about:blank" && !url.startsWith(ErrorPage.PREFIX)) {
                     this@BrowserTab.url.value = url
                     this@BrowserTab.isSecurePage.value = url.startsWith("https://", true)
                     needsLazyLoad = false
@@ -295,7 +311,9 @@ class BrowserTab(
         target.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(cbSession: GeckoSession, url: String) {
                 if (cbSession !== _session.value) return
-                if (url != "about:blank") {
+                showingError = url.startsWith(ErrorPage.PREFIX)
+                if (url != "about:blank" && !showingError) {
+                    failedUrl = null
                     pendingPrompt.value?.dismiss()
                     pendingPrompt.value = null
                     contextTarget.value = null
@@ -314,7 +332,7 @@ class BrowserTab(
                 if (this@BrowserTab.url.value != "wolf://home") {
                     progress.intValue = 100
                 }
-                if (success && !isPrivate && this@BrowserTab.url.value.startsWith("http", true)) {
+                if (success && !showingError && !isPrivate && this@BrowserTab.url.value.startsWith("http", true)) {
                     onPageVisited(this@BrowserTab.url.value, this@BrowserTab.title.value)
                 }
                 onStateChanged()
@@ -720,6 +738,8 @@ class BrowserTab(
         pendingPrompt.value?.dismiss()
         pendingPrompt.value = null
         initialTrackingProtection = trackingProtection
+        failedUrl = null
+        showingError = false
         url.value = targetUrl
         isSecurePage.value = targetUrl.startsWith("https://", true)
         awaitingGeckoUri.value = false
@@ -749,6 +769,11 @@ class BrowserTab(
         ensureActivated(runtime, trackingProtection)
         session.loadUri(targetUrl)
         onStateChanged()
+    }
+
+    fun reloadPage() {
+        val failed = failedUrl
+        if (failed != null && session.isOpen) session.loadUri(failed) else session.reload()
     }
 
     fun setDesktopMode(enabled: Boolean, runtime: GeckoRuntime, trackingProtection: Boolean) {

@@ -950,7 +950,7 @@ class MainActivity : ComponentActivity() {
                         if (desiredDesktop != cur.desktopMode.value) {
                             cur.setDesktopMode(desiredDesktop, runtime, ov.trackingProtection ?: trackingProtection)
                         } else {
-                            cur.session.reload()
+                            cur.reloadPage()
                         }
                     }
                 }

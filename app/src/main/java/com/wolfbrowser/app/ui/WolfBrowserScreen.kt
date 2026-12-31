@@ -1026,7 +1026,7 @@ fun WolfBrowserScreen(
                             onClick = {
                                 if (isHome) startEditingUrl()
                                 else if (isLoading) activeTab.session.stop()
-                                else activeTab.session.reload()
+                                else activeTab.reloadPage()
                             },
                             modifier = Modifier.size(36.dp)
                         ) {
@@ -1933,7 +1933,7 @@ private class GeckoTabPool(val container: FrameLayout) {
         if (showActiveGecko) {
             activeTab.ensureOpened(runtime, trackingProtection)
             val gv = views.getOrPut(activeTab.id) {
-                GeckoView(container.context).apply {
+                WolfGeckoView(container.context).apply {
                     val ok = applyTextureViewBackend(this)
                     Log.d("WolfTab", "Created GeckoView tab=${activeTab.id.take(6)} textureView=$ok")
                     container.addView(
@@ -1945,6 +1945,7 @@ private class GeckoTabPool(val container: FrameLayout) {
                     )
                 }
             }
+            (gv as? WolfGeckoView)?.onPullRefresh = { activeTab.reloadPage() }
             if (gv.session !== activeTab.session) {
                 if (gv.session != null) runCatching { gv.releaseSession() }
                 gv.setSession(activeTab.session)
