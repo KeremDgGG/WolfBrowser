@@ -1441,8 +1441,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations && ::prefs.isInitialized) {
+            com.wolfbrowser.app.browser.MediaHub.onAppHidden(prefs.backgroundAudio)
+        }
+    }
+
     override fun onDestroy() {
         if (isFinishing) {
+            com.wolfbrowser.app.browser.MediaHub.stop()
             if (::prefs.isInitialized && ::runtime.isInitialized && prefs.clearOnExit) {
                 runCatching {
                     runtime.storageController.clearData(StorageController.ClearFlags.ALL)

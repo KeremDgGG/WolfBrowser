@@ -10,6 +10,7 @@ import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.MediaSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.WebResponse
 import java.lang.reflect.Proxy
@@ -108,6 +109,8 @@ class BrowserTab(
     val desktopMode = mutableStateOf(initialDesktopMode)
     val hasPainted = mutableStateOf(false)
     val pendingPrompt = mutableStateOf<WebPromptRequest?>(null)
+    val isFullScreen = mutableStateOf(false)
+    var videoIsPortrait = false
     val contextTarget = mutableStateOf<GeckoSession.ContentDelegate.ContextElement?>(null)
     val awaitingGeckoUri = mutableStateOf(openedByGecko)
 
@@ -208,6 +211,11 @@ class BrowserTab(
                 }
             }
 
+            override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
+                if (session !== _session.value) return
+                isFullScreen.value = fullScreen
+            }
+
             override fun onContextMenu(
                 session: GeckoSession,
                 screenX: Int,
@@ -239,6 +247,8 @@ class BrowserTab(
 
             override fun onCrash(cbSession: GeckoSession) {
                 if (cbSession !== _session.value) return
+                isFullScreen.value = false
+                MediaHub.release(cbSession)
                 Log.w("WolfTab", "onCrash id=${id.take(6)} url=${this@BrowserTab.url.value}")
                 pendingPrompt.value?.dismiss()
                 pendingPrompt.value = null
@@ -250,6 +260,8 @@ class BrowserTab(
 
             override fun onKill(cbSession: GeckoSession) {
                 if (cbSession !== _session.value) return
+                isFullScreen.value = false
+                MediaHub.release(cbSession)
                 Log.w("WolfTab", "onKill id=${id.take(6)} url=${this@BrowserTab.url.value}")
                 pendingPrompt.value?.dismiss()
                 pendingPrompt.value = null
@@ -317,6 +329,42 @@ class BrowserTab(
         }
 
         target.setPermissionDelegate(SitePermissions(isTurkishProvider))
+
+        target.setMediaSessionDelegate(object : MediaSession.Delegate {
+            override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
+                val label = if (isPrivate) "Wolf Browser" else this@BrowserTab.title.value
+                MediaHub.play(session, mediaSession, label)
+            }
+
+            override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
+                MediaHub.pause(session)
+            }
+
+            override fun onStop(session: GeckoSession, mediaSession: MediaSession) {
+                MediaHub.release(session)
+            }
+
+            override fun onDeactivated(session: GeckoSession, mediaSession: MediaSession) {
+                MediaHub.release(session)
+            }
+
+            override fun onMetadata(
+                session: GeckoSession,
+                mediaSession: MediaSession,
+                meta: MediaSession.Metadata
+            ) {
+                if (!isPrivate) MediaHub.metadata(session, meta.title)
+            }
+
+            override fun onFullscreen(
+                session: GeckoSession,
+                mediaSession: MediaSession,
+                enabled: Boolean,
+                meta: MediaSession.ElementMetadata?
+            ) {
+                videoIsPortrait = enabled && meta != null && meta.height > meta.width
+            }
+        })
 
         target.promptDelegate = object : GeckoSession.PromptDelegate {
             override fun onFilePrompt(
@@ -687,6 +735,8 @@ class BrowserTab(
             blockedTrackerCount.intValue = 0
             blockedCategories.value = emptyMap()
             val oldSession = session
+            MediaHub.release(oldSession)
+            isFullScreen.value = false
             _session.value = createGeckoSession(trackingProtection)
             if (oldSession.isOpen) {
                 runCatching { oldSession.stop() }
@@ -723,6 +773,7 @@ class BrowserTab(
     fun close() {
         pendingPrompt.value?.dismiss()
         pendingPrompt.value = null
+        MediaHub.release(session)
         if (session.isOpen) {
             session.close()
         }

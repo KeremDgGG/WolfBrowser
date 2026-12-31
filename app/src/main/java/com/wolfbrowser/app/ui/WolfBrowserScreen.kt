@@ -396,7 +396,11 @@ fun WolfBrowserScreen(
         activeTab.navigate(dest, runtime, trackingProtection, if (isPrivateMode) s.privateTab else s.newTab)
     }
 
-    val canHandleBack = editingUrl ||
+    val fullScreen = activeTab.isFullScreen.value
+    FullScreenEffect(activeTab)
+
+    val canHandleBack = fullScreen ||
+        editingUrl ||
         showFindBar ||
         activeTab.pendingPrompt.value != null ||
         extensionManager.activePopup.value != null ||
@@ -408,6 +412,7 @@ fun WolfBrowserScreen(
 
     BackHandler(enabled = !isSettingsOpen && canHandleBack) {
         when {
+            fullScreen -> activeTab.session.exitFullScreen()
             editingUrl -> {
                 editingUrl = false
                 focusManager.clearFocus()
@@ -1080,7 +1085,7 @@ fun WolfBrowserScreen(
             .fillMaxSize()
             .background(colors.background)
     ) {
-        if (isTopToolbar) {
+        if (isTopToolbar && !fullScreen) {
             toolbarContent()
             findBarContent()
             bannersContent()
@@ -1091,7 +1096,8 @@ fun WolfBrowserScreen(
                 .weight(1f)
                 .fillMaxWidth()
                 .then(
-                    if (isTopToolbar) Modifier.navigationBarsPadding().imePadding()
+                    if (fullScreen) Modifier
+                    else if (isTopToolbar) Modifier.navigationBarsPadding().imePadding()
                     else Modifier.statusBarsPadding()
                 )
         ) {
@@ -1141,7 +1147,7 @@ fun WolfBrowserScreen(
             }
         }
 
-        if (!isTopToolbar) {
+        if (!isTopToolbar && !fullScreen) {
             bannersContent()
             findBarContent()
             toolbarContent()
