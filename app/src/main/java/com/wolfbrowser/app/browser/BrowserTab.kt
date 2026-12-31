@@ -316,7 +316,32 @@ class BrowserTab(
             }
         }
 
+        target.setPermissionDelegate(SitePermissions(isTurkishProvider))
+
         target.promptDelegate = object : GeckoSession.PromptDelegate {
+            override fun onFilePrompt(
+                cbSession: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.FilePrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val bridge = SystemBridge.current
+                if (cbSession !== _session.value || bridge == null) {
+                    return GeckoResult.fromValue(prompt.dismiss())
+                }
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                val multiple = prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.MULTIPLE
+                bridge.pickFiles(prompt.mimeTypes?.map { it.toString() }?.toTypedArray(), multiple) { uris ->
+                    if (!prompt.isComplete) {
+                        val response = when {
+                            uris.isEmpty() -> prompt.dismiss()
+                            multiple -> prompt.confirm(bridge.activity, uris.toTypedArray())
+                            else -> prompt.confirm(bridge.activity, uris.first())
+                        }
+                        result.complete(response)
+                    }
+                }
+                return result
+            }
+
             override fun onChoicePrompt(
                 cbSession: GeckoSession,
                 prompt: GeckoSession.PromptDelegate.ChoicePrompt

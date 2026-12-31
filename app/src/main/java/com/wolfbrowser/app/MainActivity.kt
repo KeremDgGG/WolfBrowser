@@ -82,6 +82,7 @@ class MainActivity : ComponentActivity() {
     private val tabsRef = mutableListOf<BrowserTab>()
     private var extensionManagerRef: ExtensionManager? = null
     private var pendingAuthSuccess: (() -> Unit)? = null
+    private val systemBridge = com.wolfbrowser.app.browser.SystemBridge(this)
     private val externalUrl = androidx.compose.runtime.mutableStateOf<String?>(null)
 
     private fun readExternalUrl(intent: android.content.Intent?): String? {
@@ -204,6 +205,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.wolfbrowser.app.browser.SystemBridge.current = systemBridge
         enableEdgeToEdge()
 
         runtime = WolfApp.getRuntime(this)
@@ -1449,6 +1451,9 @@ class MainActivity : ComponentActivity() {
             extensionManagerRef?.closePopup()
             tabsRef.toList().forEach { it.close() }
             tabsRef.clear()
+        }
+        if (com.wolfbrowser.app.browser.SystemBridge.current === systemBridge) {
+            com.wolfbrowser.app.browser.SystemBridge.current = null
         }
         super.onDestroy()
     }
