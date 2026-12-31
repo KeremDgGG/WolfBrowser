@@ -1088,6 +1088,19 @@ private fun GeneralSection(
     onRequestReset: () -> Unit
 ) {
     SectionCard(s.sectionGeneral) {
+        val settingsContext = androidx.compose.ui.platform.LocalContext.current
+        OutlinedButton(
+            onClick = {
+                runCatching {
+                    settingsContext.startActivity(
+                        android.content.Intent(android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
+                    )
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(s.setDefaultBrowser)
+        }
         Text(s.languageLabel, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
         listOf(AppLanguage.SYSTEM to s.langSystem, AppLanguage.TR to s.langTr, AppLanguage.EN to s.langEn).forEach { (code, label) ->
             VerticalOptionRow(label = label, selected = language == code) {

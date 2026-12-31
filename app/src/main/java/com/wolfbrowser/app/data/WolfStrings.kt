@@ -219,6 +219,7 @@ data class WolfStrings(
     val menuSaveVideo get() = if (isTurkish) "Videoyu indir" else "Download video"
     val menuSaveAudio get() = if (isTurkish) "Sesi indir" else "Download audio"
     val menuCopied get() = if (isTurkish) "Kopyalandı" else "Copied"
+    val setDefaultBrowser get() = if (isTurkish) "Varsayılan tarayıcı yap" else "Set as default browser"
     val menuNotDownloadable get() = if (isTurkish) "Bu içerik indirilemiyor" else "This content cannot be downloaded"
 }
 

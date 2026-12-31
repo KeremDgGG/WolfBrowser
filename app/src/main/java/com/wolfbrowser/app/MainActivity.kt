@@ -82,6 +82,25 @@ class MainActivity : ComponentActivity() {
     private val tabsRef = mutableListOf<BrowserTab>()
     private var extensionManagerRef: ExtensionManager? = null
     private var pendingAuthSuccess: (() -> Unit)? = null
+    private val externalUrl = androidx.compose.runtime.mutableStateOf<String?>(null)
+
+    private fun readExternalUrl(intent: android.content.Intent?): String? {
+        if (intent == null) return null
+        if (intent.flags and android.content.Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return null
+        val raw = when (intent.action) {
+            android.content.Intent.ACTION_VIEW -> intent.dataString
+            android.content.Intent.ACTION_SEND -> intent.getStringExtra(android.content.Intent.EXTRA_TEXT)
+                ?.let { Regex("https?://\\S+", RegexOption.IGNORE_CASE).find(it)?.value }
+            else -> null
+        }
+        return raw?.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        readExternalUrl(intent)?.let { externalUrl.value = it }
+    }
 
     @Volatile
     private lateinit var activeStrings: WolfStrings
@@ -192,6 +211,7 @@ class MainActivity : ComponentActivity() {
         activeStrings = resolveWolfStrings(prefs.language)
         downloadHelper = DownloadHelper(this) { activeStrings }
         applyExtraRuntimePrefs()
+        if (savedInstanceState == null) externalUrl.value = readExternalUrl(intent)
 
         setContent {
             val scope = rememberCoroutineScope()
@@ -812,6 +832,15 @@ class MainActivity : ComponentActivity() {
                     requestPrivateUnlock(s.privateMode, doOpen)
                 } else {
                     doOpen()
+                }
+            }
+
+            LaunchedEffect(externalUrl.value, tabs.isEmpty()) {
+                val incoming = externalUrl.value
+                if (incoming != null && tabs.isNotEmpty()) {
+                    externalUrl.value = null
+                    showSettingsScreen = false
+                    openUrlInTab(incoming, true, false)
                 }
             }
 
