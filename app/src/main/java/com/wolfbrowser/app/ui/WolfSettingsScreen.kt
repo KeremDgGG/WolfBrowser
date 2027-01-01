@@ -1259,6 +1259,7 @@ private fun DownloadsAndAppsSection(s: WolfStrings, downloadMode: DownloadMode, 
         )
     }
     SectionCard(s.sectionDownloadsAndApps) {
+        DownloadFolderControl(s.isTurkish)
         Text(s.downloadManagerTitle, color = colors.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
         DownloadMode.entries.forEach { mode ->
             VerticalOptionRow(label = mode.label(s), selected = mode == downloadMode) {

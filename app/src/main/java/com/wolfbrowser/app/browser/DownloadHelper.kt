@@ -135,7 +135,13 @@ class DownloadHelper(
             try {
                 val input = pending.response.body ?: error(s.downloadFailed)
                 input.use { inp ->
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val custom = createInChosenFolder(pending)
+                    if (custom != null) {
+                        targetUri = custom
+                        context.contentResolver.openOutputStream(custom)?.use { out ->
+                            copyStream(inp, out, entry)
+                        } ?: error(s.downloadFailed)
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         val values = ContentValues().apply {
                             put(MediaStore.Downloads.DISPLAY_NAME, pending.fileName)
                             put(MediaStore.Downloads.MIME_TYPE, pending.mimeType)
@@ -171,22 +177,14 @@ class DownloadHelper(
                     statusBanner.value = "${stringsProvider().downloadCompleted}: ${entry.fileName}"
                 }
             } catch (_: CancellationException) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    targetUri?.let { runCatching { context.contentResolver.delete(it, null, null) } }
-                } else {
-                    runCatching { targetFile?.delete() }
-                }
+                deletePartial(targetUri, targetFile)
                 runCatching { pending.response.body?.close() }
                 withContext(Dispatchers.Main) {
                     entry.status.value = DownloadStatus.CANCELED
                     entry.message.value = stringsProvider().downloadCanceled
                 }
             } catch (err: Exception) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    targetUri?.let { runCatching { context.contentResolver.delete(it, null, null) } }
-                } else {
-                    runCatching { targetFile?.delete() }
-                }
+                deletePartial(targetUri, targetFile)
                 runCatching { pending.response.body?.close() }
                 withContext(Dispatchers.Main) {
                     val fallback = stringsProvider().downloadFailed
@@ -194,6 +192,32 @@ class DownloadHelper(
                     entry.message.value = err.localizedMessage ?: fallback
                     statusBanner.value = "$fallback: ${entry.fileName}"
                 }
+            }
+        }
+    }
+
+    private fun createInChosenFolder(pending: PendingDownload): Uri? {
+        val saved = context.getSharedPreferences("wolf_prefs", android.content.Context.MODE_PRIVATE)
+            .getString("download_tree", null) ?: return null
+        return runCatching {
+            val tree = Uri.parse(saved)
+            val folder = android.provider.DocumentsContract.buildDocumentUriUsingTree(
+                tree, android.provider.DocumentsContract.getTreeDocumentId(tree)
+            )
+            android.provider.DocumentsContract.createDocument(
+                context.contentResolver, folder, pending.mimeType, pending.fileName
+            )
+        }.getOrNull()
+    }
+
+    private fun deletePartial(uri: Uri?, file: File?) {
+        runCatching {
+            if (uri != null && android.provider.DocumentsContract.isDocumentUri(context, uri)) {
+                android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                uri?.let { context.contentResolver.delete(it, null, null) }
+            } else {
+                file?.delete()
             }
         }
     }
