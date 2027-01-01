@@ -347,6 +347,7 @@ class BrowserTab(
         }
 
         target.setPermissionDelegate(SitePermissions(isTurkishProvider))
+        ReaderMode.attach(target)
 
         target.setMediaSessionDelegate(object : MediaSession.Delegate {
             override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {

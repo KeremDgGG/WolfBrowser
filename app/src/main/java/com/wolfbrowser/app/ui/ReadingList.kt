@@ -60,6 +60,11 @@ fun ReadingListSection(
                 }
             }
         }
+        if (url.startsWith("http")) {
+            TextButton(onClick = { onOpen("wolf://reader") }) {
+                Text(if (tr) "Okuma görünümü" else "Reader view")
+            }
+        }
         if (expanded) {
             items.take(20).forEach { entry ->
                 Row(verticalAlignment = Alignment.CenterVertically) {

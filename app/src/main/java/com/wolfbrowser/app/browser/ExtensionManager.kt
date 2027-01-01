@@ -481,7 +481,7 @@ class ExtensionManager(
                 controller.list().accept(
                     { list ->
                         extensions.clear()
-                        val safeList = list.orEmpty()
+                        val safeList = list.orEmpty().filter { !it.isBuiltIn }
                         extensions.addAll(safeList)
                         safeList.forEach { attachExtension(it) }
                         onActiveSessionChanged(activeSessionProvider())

@@ -1165,7 +1165,17 @@ fun WolfBrowserScreen(
                 ActiveSheet.MENU -> QuickMenuSheet(
                     onOpenReading = { target ->
                         activeSheet = ActiveSheet.NONE
-                        onOpenUrlInTab(target, true, false)
+                        if (target == "wolf://reader") {
+                            com.wolfbrowser.app.browser.ReaderMode.onFailed = {
+                                onNotify(
+                                    if (s.isTurkish) "Okuma görünümü açılamadı, sayfayı yenileyip deneyin"
+                                    else "Reader view unavailable, reload the page"
+                                )
+                            }
+                            com.wolfbrowser.app.browser.ReaderMode.toggle(activeTab.session)
+                        } else {
+                            onOpenUrlInTab(target, true, false)
+                        }
                     },
                     s = s,
                     activeTab = activeTab,

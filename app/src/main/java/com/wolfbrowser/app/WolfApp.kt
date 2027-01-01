@@ -51,6 +51,7 @@ class WolfApp : Application() {
 
             val runtime = GeckoRuntime.create(appContext, builder.build())
             applyRuntimePreferences(runtime, prefs)
+            com.wolfbrowser.app.browser.ReaderMode.init(runtime)
             return runtime
         }
 

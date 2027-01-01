@@ -1,0 +1,10 @@
+{
+  "manifest_version": 2,
+  "name": "Wolf Reader",
+  "version": "1.0",
+  "browser_specific_settings": { "gecko": { "id": "reader@wolfbrowser" } },
+  "content_scripts": [
+    { "matches": ["http://*/*", "https://*/*"], "js": ["Readability.js", "reader.js"], "run_at": "document_idle" }
+  ],
+  "permissions": ["nativeMessaging", "nativeMessagingFromContent", "geckoViewAddons"]
+}
