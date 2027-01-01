@@ -1163,6 +1163,10 @@ fun WolfBrowserScreen(
         ) {
             when (activeSheet) {
                 ActiveSheet.MENU -> QuickMenuSheet(
+                    onOpenReading = { target ->
+                        activeSheet = ActiveSheet.NONE
+                        onOpenUrlInTab(target, true, false)
+                    },
                     s = s,
                     activeTab = activeTab,
                     isPrivateMode = isPrivateMode,

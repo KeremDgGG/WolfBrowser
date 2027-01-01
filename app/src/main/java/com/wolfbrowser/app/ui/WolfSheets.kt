@@ -176,7 +176,8 @@ fun QuickMenuSheet(
     onOpenBurn: () -> Unit,
     onOpenExtensions: () -> Unit,
     onOpenDownloads: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenReading: (String) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     val installed = extensionManager.extensions.filter { it.metaData.enabled }
@@ -191,6 +192,8 @@ fun QuickMenuSheet(
             .padding(bottom = 26.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        ReadingListSection(s.isTurkish, activeTab.url.value, activeTab.title.value, activeTab.isPrivate, onOpenReading)
+
         if (!isHome) {
             Surface(
                 modifier = Modifier
