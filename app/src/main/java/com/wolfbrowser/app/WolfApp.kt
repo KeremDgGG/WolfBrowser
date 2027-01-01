@@ -55,6 +55,7 @@ class WolfApp : Application() {
         }
 
         fun applyRuntimePreferences(runtime: GeckoRuntime, prefs: PreferencesStore) {
+            runtime.settings.forceUserScalableEnabled = prefs.forceZoom
             val settings = runtime.settings
             runCatching { settings.javaScriptEnabled = prefs.javascriptEnabled }
             runCatching { settings.fontSizeFactor = prefs.fontSizePercent / 100f }

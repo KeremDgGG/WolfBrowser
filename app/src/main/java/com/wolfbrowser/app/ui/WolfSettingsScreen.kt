@@ -1105,6 +1105,7 @@ private fun GeneralSection(
         ) {
             Text(s.setDefaultBrowser)
         }
+        WebAccessControls(s.isTurkish)
         Text(s.languageLabel, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
         listOf(AppLanguage.SYSTEM to s.langSystem, AppLanguage.TR to s.langTr, AppLanguage.EN to s.langEn).forEach { (code, label) ->
             VerticalOptionRow(label = label, selected = language == code) {

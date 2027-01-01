@@ -206,6 +206,10 @@ class PreferencesStore(context: Context) {
         get() = prefs.getBoolean("swipe_toolbar_switches_tabs", true)
         set(value) { prefs.edit().putBoolean("swipe_toolbar_switches_tabs", value).apply() }
 
+    var forceZoom: Boolean
+        get() = prefs.getBoolean("force_zoom", false)
+        set(value) = prefs.edit().putBoolean("force_zoom", value).apply()
+
     var pullToRefreshEnabled: Boolean
         get() = prefs.getBoolean("pull_to_refresh_enabled", true)
         set(value) { prefs.edit().putBoolean("pull_to_refresh_enabled", value).apply() }
