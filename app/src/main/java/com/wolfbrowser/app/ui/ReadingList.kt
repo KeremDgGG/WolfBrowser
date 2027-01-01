@@ -65,6 +65,7 @@ fun ReadingListSection(
                 Text(if (tr) "Okuma görünümü" else "Reader view")
             }
         }
+        NotesButton(tr, url, isPrivate)
         if (expanded) {
             items.take(20).forEach { entry ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
