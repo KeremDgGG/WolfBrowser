@@ -608,17 +608,21 @@ private fun SettingsCategoryCard(
     onClick: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
+    val palette = listOf(0xFF7C4DFF, 0xFF00897B, 0xFFE65100, 0xFF1E88E5, 0xFFD81B60, 0xFF43A047)
+    val accent = androidx.compose.ui.graphics.Color(palette[Math.floorMod(icon.name.hashCode(), palette.size)])
     Surface(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(22.dp),
         color = colors.surface,
         border = BorderStroke(1.dp, if (highlight) colors.primary.copy(alpha = 0.7f) else colors.outline.copy(alpha = 0.28f))
     ) {
         Row(modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
-                modifier = Modifier.size(38.dp).clip(RoundedCornerShape(11.dp)).background(colors.primary.copy(alpha = 0.14f)),
+                modifier = Modifier.size(46.dp).clip(RoundedCornerShape(15.dp)).background(
+                    androidx.compose.ui.graphics.Brush.linearGradient(listOf(accent, accent.copy(alpha = 0.6f)))
+                ),
                 contentAlignment = Alignment.Center
-            ) { Icon(icon, null, tint = colors.primary, modifier = Modifier.size(20.dp)) }
+            ) { Icon(icon, null, tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(24.dp)) }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(title, color = colors.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)

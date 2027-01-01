@@ -632,7 +632,21 @@ fun TabSwitcherSheet(
             )
         }
 
-        LazyColumn(
+        val viewPrefs = remember { context.getSharedPreferences("wolf_view", android.content.Context.MODE_PRIVATE) }
+        var gridView by remember { mutableStateOf(viewPrefs.getBoolean("tab_grid", true)) }
+        TextButton(onClick = {
+            gridView = !gridView
+            viewPrefs.edit().putBoolean("tab_grid", gridView).apply()
+        }) {
+            Text(
+                if (gridView) { if (s.isTurkish) "Liste görünümü" else "List view" }
+                else { if (s.isTurkish) "Izgara görünümü" else "Grid view" }
+            )
+        }
+
+        if (gridView) {
+            TabGrid(showing, activeGroups, activeTabId, onSelectTab, onCloseTab, Modifier.weight(1f))
+        } else LazyColumn(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
