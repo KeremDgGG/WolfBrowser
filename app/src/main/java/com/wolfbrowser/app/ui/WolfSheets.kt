@@ -622,7 +622,16 @@ fun TabSwitcherSheet(
         }
 
         if (gridView) {
-            TabGrid(showing, activeGroups, activeTabId, onSelectTab, onCloseTab, Modifier.weight(1f))
+            TabGrid(
+                showing, activeGroups, activeTabId, onSelectTab, onCloseTab,
+                onDrop = { dragged, target ->
+                    if (tabGroupsEnabled && !isPrivateMode) {
+                        hoverTarget = if (target != null) TabDropTarget.Tab(target) else TabDropTarget.Ungroup
+                        finishDrag(dragged)
+                    }
+                },
+                modifier = Modifier.weight(1f)
+            )
         } else LazyColumn(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(8.dp)

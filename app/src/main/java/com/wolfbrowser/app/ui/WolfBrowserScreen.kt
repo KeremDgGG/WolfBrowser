@@ -1421,6 +1421,15 @@ fun WolfBrowserScreen(
 
     AiOverlay(s.isTurkish, { activeTab.session }) { url -> onOpenUrlInTab(url, true, false) }
 
+    val previewContext = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(activeSheet) {
+        if (activeSheet == ActiveSheet.TABS && !isHome) {
+            com.wolfbrowser.app.browser.TabPreviewStore.captureFromView(
+                previewContext, activeTab.id, geckoPoolRef?.viewFor(activeTab.id), activeTab.isPrivate
+            )
+        }
+    }
+
     val contextTarget = activeTab.contextTarget.value
     if (contextTarget != null && !isSettingsOpen) {
         LinkContextMenu(
@@ -1986,7 +1995,8 @@ private class GeckoTabPool(val container: FrameLayout) {
             activeTab.ensureOpened(runtime, trackingProtection)
             val gv = views.getOrPut(activeTab.id) {
                 WolfGeckoView(container.context).apply {
-                    val ok = applyTextureViewBackend(this)
+                    val ok = !com.wolfbrowser.app.data.PreferencesStore(context).smoothScrolling &&
+                        applyTextureViewBackend(this)
                     Log.d("WolfTab", "Created GeckoView tab=${activeTab.id.take(6)} textureView=$ok")
                     container.addView(
                         this,
@@ -2047,6 +2057,8 @@ private class GeckoTabPool(val container: FrameLayout) {
             activateView(gv, activeTab, "refresh")
         }
     }
+
+    fun viewFor(tabId: String): View? = views[tabId]
 
     fun captureActiveBitmap(tabId: String): Bitmap? {
         val gv = views[tabId] ?: return null

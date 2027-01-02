@@ -46,7 +46,21 @@ object TabPreviewStore {
     }
 
     fun captureFromView(context: Context, tabId: String, rootView: View?, isPrivate: Boolean) {
-        val tv = findTextureView(rootView) ?: return
+        val tv = findTextureView(rootView)
+        if (tv == null) {
+            // SurfaceView modunda önizleme GeckoView'den alınır.
+            val gecko = rootView as? org.mozilla.geckoview.GeckoView ?: return
+            if (gecko.width < 32 || gecko.height < 32) return
+            runCatching {
+                gecko.capturePixels().accept({ full ->
+                    if (full != null) {
+                        val height = (360f * full.height / full.width).toInt().coerceIn(220, 680)
+                        previews[tabId] = Bitmap.createScaledBitmap(full, 360, height, true).asImageBitmap()
+                    }
+                }, { _ -> })
+            }
+            return
+        }
         if (!tv.isAvailable || tv.width < 32 || tv.height < 32) return
         val targetW = 360
         val targetH = (targetW.toFloat() * tv.height.toFloat() / tv.width.toFloat()).toInt().coerceIn(220, 680)

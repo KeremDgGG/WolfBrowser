@@ -210,6 +210,10 @@ class PreferencesStore(context: Context) {
         get() = prefs.getBoolean("force_zoom", false)
         set(value) = prefs.edit().putBoolean("force_zoom", value).apply()
 
+    var smoothScrolling: Boolean
+        get() = prefs.getBoolean("smooth_scrolling", false)
+        set(value) = prefs.edit().putBoolean("smooth_scrolling", value).apply()
+
     var pullToRefreshEnabled: Boolean
         get() = prefs.getBoolean("pull_to_refresh_enabled", true)
         set(value) { prefs.edit().putBoolean("pull_to_refresh_enabled", value).apply() }

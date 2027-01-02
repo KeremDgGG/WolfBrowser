@@ -41,6 +41,19 @@ fun WebAccessControls(tr: Boolean) {
         )
     }
 
+    var smooth by remember { mutableStateOf(prefs.smoothScrolling) }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            if (tr) "Akıcı kaydırma (uygulamayı yeniden başlat)" else "Smooth scrolling (restart app)",
+            modifier = Modifier.weight(1f)
+        )
+        Switch(checked = smooth, onCheckedChange = { smooth = it; prefs.smoothScrolling = it })
+    }
+
     OutlinedButton(
         onClick = {
             WolfApp.getRuntime(context).storageController
