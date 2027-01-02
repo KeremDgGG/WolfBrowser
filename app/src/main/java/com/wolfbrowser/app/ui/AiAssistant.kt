@@ -13,8 +13,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import com.wolfbrowser.app.browser.ReaderMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -29,10 +32,10 @@ import java.net.URLEncoder
 private const val GROQ = "https://api.groq.com/openai/v1"
 private const val GEMINI = "https://generativelanguage.googleapis.com/v1beta/openai"
 
-private fun httpText(address: String, key: String?, body: String?): String {
+private fun httpText(address: String, key: String?, body: String?, timeout: Int = 30000): String {
     val c = URL(address).openConnection() as HttpURLConnection
     c.connectTimeout = 15000
-    c.readTimeout = 30000
+    c.readTimeout = timeout
     c.setRequestProperty("User-Agent", "Mozilla/5.0 (Android) WolfBrowser")
     if (key != null) c.setRequestProperty("Authorization", "Bearer $key")
     if (body != null) {
@@ -64,16 +67,35 @@ private fun fetchModels(base: String, key: String): List<String> {
         .sorted()
 }
 
+private val aiOpen = mutableStateOf(false)
+private val aiMessages = mutableStateListOf<Pair<String, String>>()
+
 @Composable
 fun AiButton(tr: Boolean, session: () -> GeckoSession, onOpenLink: (String) -> Unit, modifier: Modifier) {
-    var open by remember { mutableStateOf(false) }
-    ToolTile(Icons.Rounded.AutoAwesome, "AI", modifier) { open = true }
-    if (open) {
-        Dialog(onDismissRequest = { open = false }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-            Surface(modifier = Modifier.fillMaxSize()) {
-                AiChat(tr, session, { open = false; onOpenLink(it) }) { open = false }
-            }
-        }
+    ToolTile(Icons.Rounded.AutoAwesome, "AI", modifier) {
+        aiOpen.value = true
+        onOpenLink("wolf://ai")
+    }
+}
+
+/** Ana ekranın üstünde çizilir; ayrı pencere kullanmadığı için klavye ve alt boşluklar doğru çalışır. */
+@Composable
+fun AiOverlay(tr: Boolean, session: () -> GeckoSession, onOpenLink: (String) -> Unit) {
+    if (!aiOpen.value) return
+    androidx.activity.compose.BackHandler { aiOpen.value = false }
+    Surface(modifier = Modifier.fillMaxSize()) {
+        AiChat(tr, session, { aiOpen.value = false; onOpenLink(it) }) { aiOpen.value = false }
+    }
+}
+
+/** Basit Markdown: kalın yazı, maddeler ve başlıklar. */
+private fun formatted(source: String): AnnotatedString = buildAnnotatedString {
+    val clean = source.replace("`", "").lines().joinToString("\n") { line ->
+        line.replace(Regex("^\\s*#{1,6}\\s*(.*)$"), "**$1**")
+            .replace(Regex("^(\\s*)[*-]\\s+"), "$1• ")
+    }
+    clean.split("**").forEachIndexed { index, part ->
+        if (index % 2 == 1) withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(part) } else append(part)
     }
 }
 
@@ -88,7 +110,8 @@ private fun AiChat(tr: Boolean, session: () -> GeckoSession, onOpenLink: (String
     var input by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf(false) }
-    val messages = remember { mutableStateListOf<Pair<String, String>>() }
+    val messages = aiMessages
+    var progress by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val scroll = rememberScrollState()
     var models by remember { mutableStateOf(emptyList<String>()) }
@@ -111,20 +134,21 @@ private fun AiChat(tr: Boolean, session: () -> GeckoSession, onOpenLink: (String
                     messages.takeLast(8).forEach { add(it.first, it.second.take(3000)) }
                     if (pageText != null) add("user", "Page text:\n$pageText")
                     if (search) add("user", "Web search results:\n" + webSearch(shown))
-                    fun ask(id: String): String {
+                    fun ask(id: String, timeout: Int): String {
                         val body = JSONObject().put("model", id).put("messages", array)
                         if (id.startsWith("gemini-3")) body.put("reasoning_effort", "low")
-                        return JSONObject(httpText(base.trim().trimEnd('/') + "/chat/completions", key.trim(), body.toString()))
+                        return JSONObject(httpText(base.trim().trimEnd('/') + "/chat/completions", key.trim(), body.toString(), timeout))
                             .getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
                     }
-                    // Seçili model yoğunsa daha hafif yedek modelleri dene.
-                    val backups = models.filter { it.contains("flash-lite") || it.contains("gpt-oss-20b") }
-                        .sortedDescending().take(2)
-                    val candidates = (listOf(model.trim()) + backups).distinct()
+                    // Yavaş veya yoğunsa sırayla başka modellere geç.
+                    val lite = models.filter { it.contains("flash-lite") || it.contains("gpt-oss-20b") }.sortedDescending()
+                    val others = models.filter { it.endsWith("flash") || it.contains("qwen") }.sortedDescending()
+                    val candidates = (listOf(model.trim()) + lite.take(2) + others).distinct().take(4)
                     var reply: String? = null
                     var failure: Throwable? = null
-                    for (id in candidates) {
-                        val attempt = runCatching { ask(id) }
+                    for ((index, id) in candidates.withIndex()) {
+                        if (index > 0) progress = if (tr) "Yavaş yanıt, $id deneniyor…" else "Slow, trying $id…"
+                        val attempt = runCatching { ask(id, if (index == candidates.lastIndex) 45000 else 15000) }
                         val text = attempt.getOrNull()
                         if (text != null) {
                             reply = if (id == model.trim()) text else "[$id]\n$text"
@@ -132,15 +156,14 @@ private fun AiChat(tr: Boolean, session: () -> GeckoSession, onOpenLink: (String
                         }
                         failure = attempt.exceptionOrNull()
                         val reason = failure?.message.orEmpty()
-                        val busyServer = failure is java.net.SocketTimeoutException ||
-                            reason.startsWith("HTTP 503") || reason.startsWith("HTTP 429")
-                        if (!busyServer) break
+                        if (reason.startsWith("HTTP 401") || reason.startsWith("HTTP 403")) break
                     }
                     reply ?: throw (failure ?: IllegalStateException())
                 }
             }.getOrElse { (if (tr) "Hata: " else "Error: ") + it.message }
             messages.add("assistant" to answer)
             busy = false
+            progress = ""
         }
     }
 
@@ -217,11 +240,14 @@ private fun AiChat(tr: Boolean, session: () -> GeckoSession, onOpenLink: (String
                             shape = RoundedCornerShape(16.dp),
                             color = if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
                             modifier = Modifier.padding(top = 6.dp, start = if (mine) 40.dp else 0.dp, end = if (mine) 0.dp else 40.dp)
-                        ) { Text(text, modifier = Modifier.padding(12.dp)) }
+                        ) { Text(formatted(text), modifier = Modifier.padding(12.dp)) }
                     }
                 }
             }
-            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (busy) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (progress.isNotEmpty()) Text(progress, style = MaterialTheme.typography.labelSmall)
+            }
         }
         Row {
             FilterChip(search, { search = !search }, { Text(if (tr) "İnternette ara" else "Web search") })

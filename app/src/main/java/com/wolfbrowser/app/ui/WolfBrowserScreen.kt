@@ -1165,7 +1165,9 @@ fun WolfBrowserScreen(
                 ActiveSheet.MENU -> QuickMenuSheet(
                     onOpenReading = { target ->
                         activeSheet = ActiveSheet.NONE
-                        if (target == "wolf://reader") {
+                        if (target == "wolf://ai") {
+                            // Yalnızca menü kapanır; yapay zeka katmanı açılır.
+                        } else if (target == "wolf://reader") {
                             com.wolfbrowser.app.browser.ReaderMode.onFailed = {
                                 onNotify(
                                     if (s.isTurkish) "Okuma görünümü açılamadı, sayfayı yenileyip deneyin"
@@ -1382,6 +1384,8 @@ fun WolfBrowserScreen(
             }
         )
     }
+
+    AiOverlay(s.isTurkish, { activeTab.session }) { url -> onOpenUrlInTab(url, true, false) }
 
     val contextTarget = activeTab.contextTarget.value
     if (contextTarget != null && !isSettingsOpen) {
