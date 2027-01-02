@@ -28,7 +28,7 @@ class PanelAction(
 /** Seçilebilir ve sıralanabilir alt düğme paneli. Bir düğmeye uzun basınca düzenlenir. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun BottomPanel(tr: Boolean, actions: List<PanelAction>) {
+fun BottomPanel(tr: Boolean, tint: androidx.compose.ui.graphics.Color?, actions: List<PanelAction>) {
     val context = LocalContext.current
     val store = remember { context.getSharedPreferences("wolf_view", Context.MODE_PRIVATE) }
     var ids by remember {
@@ -43,7 +43,9 @@ fun BottomPanel(tr: Boolean, actions: List<PanelAction>) {
     }
     val colors = MaterialTheme.colorScheme
 
-    Surface(color = colors.surface, modifier = Modifier.fillMaxWidth()) {
+    val background = if (tint == null) colors.surface
+        else androidx.compose.ui.graphics.lerp(colors.surface, tint, 0.25f)
+    Surface(color = background, modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.navigationBarsPadding().height(52.dp),
             verticalAlignment = Alignment.CenterVertically

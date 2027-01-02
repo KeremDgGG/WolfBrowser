@@ -633,6 +633,11 @@ fun WolfBrowserScreen(
     val keyboardOpen = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
     val panelVisible = !fullScreen && !editingUrl && !keyboardOpen
 
+    val groupColor: (BrowserTab) -> Color? = { tab ->
+        if (!tabGroupsEnabled || tab.isPrivate) null
+        else tabGroups.firstOrNull { it.id == tab.groupId.value }?.let { Color(it.colorHex) }
+    }
+
     val toolbarContent: @Composable () -> Unit = {
         val dockShape = if (isTopToolbar) {
             RoundedCornerShape(bottomStart = 22.dp, bottomEnd = 22.dp)
@@ -739,6 +744,7 @@ fun WolfBrowserScreen(
                                     tab = tab,
                                     selected = selected,
                                     keepAlive = keepAlive,
+                                    groupTint = groupColor(tab),
                                     iconsOnly = tabStripIconsOnly,
                                     onSelect = { onSelectTab(tab.id) },
                                     onClose = { onCloseTab(tab.id) }
@@ -1164,6 +1170,7 @@ fun WolfBrowserScreen(
             val tr = s.isTurkish
             BottomPanel(
                 tr,
+                groupColor(activeTab),
                 listOf(
                     PanelAction("back", Icons.AutoMirrored.Rounded.ArrowBack, if (tr) "Geri" else "Back",
                         activeTab.canGoBack.value && !isHome) { activeTab.session.goBack() },
@@ -1470,6 +1477,7 @@ private fun TabStripPill(
     tab: BrowserTab,
     selected: Boolean,
     keepAlive: Boolean,
+    groupTint: Color?,
     iconsOnly: Boolean,
     onSelect: () -> Unit,
     onClose: () -> Unit
@@ -1494,7 +1502,8 @@ private fun TabStripPill(
             )
             .clip(RoundedCornerShape(13.dp))
             .background(
-                if (selected) colors.primary.copy(alpha = 0.22f)
+                if (groupTint != null) groupTint.copy(alpha = if (selected) 0.5f else 0.28f)
+                else if (selected) colors.primary.copy(alpha = 0.22f)
                 else colors.surfaceVariant.copy(alpha = 0.72f)
             )
             .border(width = if (selected) 1.dp else 0.dp, color = borderTint, shape = RoundedCornerShape(13.dp))
