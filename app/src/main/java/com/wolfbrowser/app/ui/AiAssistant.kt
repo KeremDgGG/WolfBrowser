@@ -68,6 +68,10 @@ private fun fetchModels(base: String, key: String): List<String> {
 }
 
 private val aiOpen = mutableStateOf(false)
+fun openAi() {
+    aiOpen.value = true
+}
+
 private val aiMessages = mutableStateListOf<Pair<String, String>>()
 
 @Composable

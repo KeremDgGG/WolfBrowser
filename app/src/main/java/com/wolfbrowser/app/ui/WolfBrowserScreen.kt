@@ -37,6 +37,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -627,6 +630,9 @@ fun WolfBrowserScreen(
         }
     }
 
+    val keyboardOpen = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
+    val panelVisible = !fullScreen && !editingUrl && !keyboardOpen
+
     val toolbarContent: @Composable () -> Unit = {
         val dockShape = if (isTopToolbar) {
             RoundedCornerShape(bottomStart = 22.dp, bottomEnd = 22.dp)
@@ -645,6 +651,7 @@ fun WolfBrowserScreen(
                     .fillMaxWidth()
                     .then(
                         if (isTopToolbar) Modifier.statusBarsPadding()
+                        else if (panelVisible) Modifier
                         else Modifier.navigationBarsPadding().imePadding()
                     )
             ) {
@@ -1097,7 +1104,7 @@ fun WolfBrowserScreen(
                 .fillMaxWidth()
                 .then(
                     if (fullScreen) Modifier
-                    else if (isTopToolbar) Modifier.navigationBarsPadding().imePadding()
+                    else if (isTopToolbar && !panelVisible) Modifier.navigationBarsPadding().imePadding()
                     else Modifier.statusBarsPadding()
                 )
         ) {
@@ -1151,6 +1158,33 @@ fun WolfBrowserScreen(
             bannersContent()
             findBarContent()
             toolbarContent()
+        }
+
+        if (panelVisible) {
+            val tr = s.isTurkish
+            BottomPanel(
+                tr,
+                listOf(
+                    PanelAction("back", Icons.AutoMirrored.Rounded.ArrowBack, if (tr) "Geri" else "Back",
+                        activeTab.canGoBack.value && !isHome) { activeTab.session.goBack() },
+                    PanelAction("forward", Icons.AutoMirrored.Rounded.ArrowForward, if (tr) "İleri" else "Forward",
+                        activeTab.canGoForward.value && !isHome) { activeTab.session.goForward() },
+                    PanelAction("ai", Icons.Rounded.AutoAwesome, if (tr) "Yapay zeka" else "AI") { openAi() },
+                    PanelAction("tabs", Icons.Rounded.Tab, s.tabs) { activeSheet = ActiveSheet.TABS },
+                    PanelAction("menu", Icons.Rounded.Menu, if (tr) "Menü" else "Menu") { activeSheet = ActiveSheet.MENU },
+                    PanelAction("home", Icons.Rounded.Home, s.home) {
+                        activeTab.navigate("wolf://home", runtime, trackingProtection, if (isPrivateMode) s.privateTab else s.newTab)
+                    },
+                    PanelAction("new", Icons.Rounded.Add, s.newTab) { onNewTab(isPrivateMode) },
+                    PanelAction("reload", Icons.Rounded.Refresh, if (tr) "Yenile" else "Reload", !isHome) { activeTab.reloadPage() },
+                    PanelAction("star", Icons.Rounded.Star, if (tr) "Yer imi ekle/kaldır" else "Toggle bookmark", !isHome) {
+                        onToggleBookmarkCurrent()
+                    },
+                    PanelAction("bookmarks", Icons.Rounded.Bookmarks, s.bookmarksTitle) { activeSheet = ActiveSheet.BOOKMARKS },
+                    PanelAction("history", Icons.Rounded.History, s.historyTitle) { activeSheet = ActiveSheet.HISTORY },
+                    PanelAction("downloads", Icons.Rounded.Download, s.downloads) { activeSheet = ActiveSheet.DOWNLOADS }
+                )
+            )
         }
     }
 
