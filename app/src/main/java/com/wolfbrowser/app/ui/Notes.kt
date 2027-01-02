@@ -1,6 +1,8 @@
 package com.wolfbrowser.app.ui
 
 import android.content.Context
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,7 +20,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
 @Composable
-fun NotesButton(tr: Boolean, url: String, isPrivate: Boolean) {
+fun NotesButton(tr: Boolean, url: String, isPrivate: Boolean, modifier: Modifier) {
     val context = LocalContext.current
     val store = remember { context.getSharedPreferences("wolf_notes", Context.MODE_PRIVATE) }
     var open by remember { mutableStateOf(false) }
@@ -28,7 +30,7 @@ fun NotesButton(tr: Boolean, url: String, isPrivate: Boolean) {
         store.edit().putString("text", it).apply()
     }
 
-    TextButton(onClick = { open = true }) { Text(if (tr) "Notlar" else "Notes") }
+    ToolTile(Icons.Rounded.EditNote, if (tr) "Notlar" else "Notes", modifier) { open = true }
 
     if (open) {
         AlertDialog(

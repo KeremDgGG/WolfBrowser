@@ -1,6 +1,9 @@
 package com.wolfbrowser.app.ui
 
 import android.content.Context
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -53,25 +56,33 @@ private fun webSearch(query: String): String {
         .joinToString("\n") { it.groupValues[1].replace(Regex("<[^>]+>"), "") }
 }
 
+private fun fetchModels(base: String, key: String): List<String> {
+    val data = JSONObject(httpText(base.trim().trimEnd('/') + "/models", key.trim(), null)).getJSONArray("data")
+    val skip = listOf("whisper", "guard", "tts", "embed", "image", "imagen", "veo", "audio", "orpheus", "live", "aqa")
+    return List(data.length()) { data.getJSONObject(it).getString("id").removePrefix("models/") }
+        .filter { id -> skip.none { id.contains(it) } }
+        .sorted()
+}
+
 @Composable
-fun AiButton(tr: Boolean, session: () -> GeckoSession) {
+fun AiButton(tr: Boolean, session: () -> GeckoSession, onOpenLink: (String) -> Unit, modifier: Modifier) {
     var open by remember { mutableStateOf(false) }
-    FilledTonalButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-        Text(if (tr) "Yapay zeka" else "AI assistant")
-    }
+    ToolTile(Icons.Rounded.AutoAwesome, if (tr) "Yapay zeka" else "AI", modifier) { open = true }
     if (open) {
         Dialog(onDismissRequest = { open = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            Surface(modifier = Modifier.fillMaxSize()) { AiChat(tr, session) { open = false } }
+            Surface(modifier = Modifier.fillMaxSize()) {
+                AiChat(tr, session, { open = false; onOpenLink(it) }) { open = false }
+            }
         }
     }
 }
 
 @Composable
-private fun AiChat(tr: Boolean, session: () -> GeckoSession, onClose: () -> Unit) {
+private fun AiChat(tr: Boolean, session: () -> GeckoSession, onOpenLink: (String) -> Unit, onClose: () -> Unit) {
     val context = LocalContext.current
     val store = remember { context.getSharedPreferences("wolf_ai", Context.MODE_PRIVATE) }
     var base by remember { mutableStateOf(store.getString("base", GROQ) ?: GROQ) }
-    var key by remember { mutableStateOf(store.getString("key", "") ?: "") }
+    var key by remember { mutableStateOf(store.getString("key_$base", store.getString("key", "")) ?: "") }
     var model by remember { mutableStateOf(store.getString("model", "openai/gpt-oss-120b") ?: "") }
     var settings by remember { mutableStateOf(key.isBlank()) }
     var input by remember { mutableStateOf("") }
@@ -80,9 +91,12 @@ private fun AiChat(tr: Boolean, session: () -> GeckoSession, onClose: () -> Unit
     val messages = remember { mutableStateListOf<Pair<String, String>>() }
     val scope = rememberCoroutineScope()
     val scroll = rememberScrollState()
+    var models by remember { mutableStateOf(emptyList<String>()) }
+    var status by remember { mutableStateOf("") }
+    var menu by remember { mutableStateOf(false) }
 
     fun saveSettings() = store.edit().putString("base", base.trim())
-        .putString("key", key.trim()).putString("model", model.trim()).apply()
+        .putString("key_${base.trim()}", key.trim()).remove("key").putString("model", model.trim()).apply()
 
     fun send(shown: String, pageText: String?) {
         busy = true
@@ -107,34 +121,80 @@ private fun AiChat(tr: Boolean, session: () -> GeckoSession, onClose: () -> Unit
         }
     }
 
+    LaunchedEffect(base, key) {
+        models = emptyList()
+        status = ""
+        if (key.isBlank()) return@LaunchedEffect
+        kotlinx.coroutines.delay(600)
+        status = if (tr) "Modeller alınıyor…" else "Loading models…"
+        runCatching { withContext(Dispatchers.IO) { fetchModels(base, key) } }
+            .onSuccess { list ->
+                models = list
+                status = ""
+                if (list.isNotEmpty() && model !in list) {
+                    model = list.firstOrNull { it.contains("gpt-oss-120b") || it.endsWith("flash") } ?: list.first()
+                    saveSettings()
+                }
+            }
+            .onFailure { status = if (tr) "Modeller alınamadı, anahtarı kontrol et." else "Could not load models, check the key." }
+    }
+
     LaunchedEffect(messages.size) { scroll.animateScrollTo(scroll.maxValue) }
 
     Column(modifier = Modifier.fillMaxSize().systemBarsPadding().imePadding().padding(12.dp)) {
-        Row {
-            TextButton(onClick = onClose) { Text("✕") }
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = { messages.clear() }) { Text(if (tr) "Temizle" else "Clear") }
-            TextButton(onClick = { settings = !settings }) { Text(if (tr) "Ayarlar" else "Settings") }
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            IconButton(onClick = onClose) { Icon(Icons.Rounded.ArrowBack, null) }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(if (tr) "Yapay zeka" else "AI assistant", style = MaterialTheme.typography.titleMedium)
+                Text(model, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            }
+            IconButton(onClick = { messages.clear() }) { Icon(Icons.Rounded.DeleteSweep, null) }
+            IconButton(onClick = { settings = !settings }) { Icon(Icons.Rounded.Settings, null) }
         }
         if (settings) {
-            Row {
-                TextButton(onClick = { base = GROQ; model = "openai/gpt-oss-120b"; saveSettings() }) { Text("Groq") }
-                TextButton(onClick = { base = GEMINI; model = "gemini-3.8-flash"; saveSettings() }) { Text("Gemini") }
+            val groq = base.trim() == GROQ
+            Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(groq, { base = GROQ; key = store.getString("key_$base", "") ?: ""; saveSettings() }, { Text("Groq") })
+                        FilterChip(!groq, { base = GEMINI; key = store.getString("key_$base", "") ?: ""; saveSettings() }, { Text("Gemini") })
+                    }
+                    Text(
+                        if (tr) "1. Aşağıdaki düğmeyle siteye git ve giriş yap.\n2. \"Create API key\" ile anahtar oluştur.\n3. Kopyalayıp buraya yapıştır."
+                        else "1. Open the site below and sign in.\n2. Tap \"Create API key\".\n3. Copy it and paste it here.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedButton(onClick = {
+                        onOpenLink(if (groq) "https://console.groq.com/keys" else "https://aistudio.google.com/apikey")
+                    }) { Text(if (tr) "Anahtar al" else "Get a key") }
+                    // Anahtar sağlayıcıya özeldir; değiştirince yeniden yapıştırılır.
+                    OutlinedTextField(key, { key = it; saveSettings() }, Modifier.fillMaxWidth(), singleLine = true,
+                        label = { Text("API key") },
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+                    Box {
+                        OutlinedButton(onClick = { menu = true }, enabled = models.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
+                            Text((if (tr) "Model: " else "Model: ") + model)
+                        }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            models.forEach { id ->
+                                DropdownMenuItem(text = { Text(id) }, onClick = { model = id; menu = false; saveSettings() })
+                            }
+                        }
+                    }
+                    if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodySmall)
+                }
             }
-            OutlinedTextField(base, { base = it; saveSettings() }, Modifier.fillMaxWidth(), label = { Text("API URL") })
-            OutlinedTextField(key, { key = it; saveSettings() }, Modifier.fillMaxWidth(), label = { Text("API key") },
-                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
-            OutlinedTextField(model, { model = it; saveSettings() }, Modifier.fillMaxWidth(), label = { Text("Model") })
         }
         Column(modifier = Modifier.weight(1f).verticalScroll(scroll)) {
             SelectionContainer {
                 Column {
                     messages.forEach { (role, text) ->
-                        Text(
-                            text = text,
-                            color = if (role == "user") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(vertical = 6.dp)
-                        )
+                        val mine = role == "user"
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.padding(top = 6.dp, start = if (mine) 40.dp else 0.dp, end = if (mine) 0.dp else 40.dp)
+                        ) { Text(text, modifier = Modifier.padding(12.dp)) }
                     }
                 }
             }

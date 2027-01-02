@@ -192,8 +192,7 @@ fun QuickMenuSheet(
             .padding(bottom = 26.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        AiButton(s.isTurkish) { activeTab.session }
-        ReadingListSection(s.isTurkish, activeTab.url.value, activeTab.title.value, activeTab.isPrivate, onOpenReading)
+        ReadingListSection(s.isTurkish, activeTab.url.value, activeTab.title.value, activeTab.isPrivate, onOpenReading) { activeTab.session }
 
         if (!isHome) {
             Surface(

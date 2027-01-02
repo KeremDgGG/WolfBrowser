@@ -1,11 +1,15 @@
 package com.wolfbrowser.app.ui
 
 import android.content.Context
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -27,7 +31,8 @@ fun ReadingListSection(
     url: String,
     title: String,
     isPrivate: Boolean,
-    onOpen: (String) -> Unit
+    onOpen: (String) -> Unit,
+    session: () -> org.mozilla.geckoview.GeckoSession
 ) {
     val context = LocalContext.current
     val store = remember { context.getSharedPreferences("wolf_reading", Context.MODE_PRIVATE) }
@@ -50,22 +55,24 @@ fun ReadingListSection(
     }
 
     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { expanded = !expanded }) {
-                Text((if (tr) "Okuma listesi" else "Reading list") + " (${items.size})")
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            AiButton(tr, session, onOpen, Modifier.weight(1f))
+            ToolTile(Icons.Rounded.ChromeReaderMode, if (tr) "Okuma modu" else "Reader", Modifier.weight(1f), url.startsWith("http")) {
+                onOpen("wolf://reader")
             }
-            if (!isPrivate && url.startsWith("http") && items.none { it.first == url }) {
-                TextButton(onClick = { save(listOf(url to title.ifBlank { url }) + items) }) {
-                    Text(if (tr) "+ Bu sayfayı ekle" else "+ Add this page")
-                }
+            ToolTile(Icons.Rounded.Bookmarks, (if (tr) "Liste" else "List") + " (${items.size})", Modifier.weight(1f)) {
+                expanded = !expanded
+            }
+            NotesButton(tr, url, isPrivate, Modifier.weight(1f))
+        }
+        if (expanded && !isPrivate && url.startsWith("http") && items.none { it.first == url }) {
+            OutlinedButton(onClick = { save(listOf(url to title.ifBlank { url }) + items) }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (tr) "+ Bu sayfayı ekle" else "+ Add this page")
             }
         }
-        if (url.startsWith("http")) {
-            TextButton(onClick = { onOpen("wolf://reader") }) {
-                Text(if (tr) "Okuma görünümü" else "Reader view")
-            }
-        }
-        NotesButton(tr, url, isPrivate)
         if (expanded) {
             items.take(20).forEach { entry ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
