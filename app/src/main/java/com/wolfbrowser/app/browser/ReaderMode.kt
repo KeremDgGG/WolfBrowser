@@ -15,6 +15,14 @@ object ReaderMode {
     private val waiting = mutableListOf<WeakReference<GeckoSession>>()
     private val ports = WeakHashMap<GeckoSession, WebExtension.Port>()
     var onFailed: (() -> Unit)? = null
+    private var onText: ((String) -> Unit)? = null
+
+    fun readText(session: GeckoSession, result: (String) -> Unit): Boolean {
+        val port = ports[session] ?: return false
+        onText = result
+        port.postMessage(JSONObject().put("type", "text"))
+        return true
+    }
 
     fun init(runtime: GeckoRuntime) {
         runtime.webExtensionController
@@ -45,7 +53,12 @@ object ReaderMode {
                     ports[session] = port
                     port.setDelegate(object : WebExtension.PortDelegate {
                         override fun onPortMessage(message: Any, port: WebExtension.Port) {
-                            if ((message as? JSONObject)?.optBoolean("failed") == true) onFailed?.invoke()
+                            val json = message as? JSONObject ?: return
+                            if (json.optBoolean("failed")) onFailed?.invoke()
+                            if (json.has("text") && ports[session] === port) {
+                                onText?.invoke(json.optString("text"))
+                                onText = null
+                            }
                         }
 
                         override fun onDisconnect(port: WebExtension.Port) {

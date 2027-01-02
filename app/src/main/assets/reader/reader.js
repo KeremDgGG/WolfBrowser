@@ -38,8 +38,9 @@
   };
   const connect = () => {
     const port = browser.runtime.connectNative("wolfreader");
-    port.onMessage.addListener(() => {
-      if (host) close();
+    port.onMessage.addListener((message) => {
+      if (message.type === "text") port.postMessage({ text: document.body.innerText.slice(0, 10000) });
+      else if (host) close();
       else if (!open()) port.postMessage({ failed: true });
     });
   };
