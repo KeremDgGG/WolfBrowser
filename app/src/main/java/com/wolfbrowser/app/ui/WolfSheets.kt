@@ -234,65 +234,38 @@ fun QuickMenuSheet(
             }
         }
 
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            MenuActionTile(Icons.Rounded.Add, s.newTab, Modifier.weight(1f)) { onNewTab(isPrivateMode) }
-            MenuActionTile(
-                icon = Icons.Rounded.VisibilityOff,
-                label = if (isPrivateMode) s.normalMode else s.privateMode,
-                modifier = Modifier.weight(1f),
-                highlighted = isPrivateMode,
-                onClick = onTogglePrivateMode
+        var menuExpanded by remember { mutableStateOf(false) }
+        MenuGrid(
+            tr = s.isTurkish,
+            expanded = menuExpanded,
+            onExpandedChange = { menuExpanded = it },
+            items = listOf(
+                MenuItem("new", Icons.Rounded.Add, s.newTab) { onNewTab(isPrivateMode) },
+                MenuItem("private", Icons.Rounded.VisibilityOff, if (isPrivateMode) s.normalMode else s.privateMode,
+                    highlighted = isPrivateMode, onClick = onTogglePrivateMode),
+                MenuItem("tabs", Icons.Rounded.Tab, s.tabs, onClick = onOpenTabs),
+                MenuItem("bookmarks", Icons.Rounded.Bookmark, s.bookmarksTitle, onClick = onOpenBookmarks),
+                MenuItem("history", Icons.Rounded.History, s.historyTitle, onClick = onOpenHistory),
+                MenuItem("downloads", Icons.Rounded.Download,
+                    if (activeDownloadCount > 0) "${s.downloads} $activeDownloadCount" else s.downloads,
+                    highlighted = activeDownloadCount > 0, onClick = onOpenDownloads),
+                MenuItem("find", Icons.Rounded.FindInPage, s.findInPageTitle, enabled = !isHome, onClick = onOpenFindInPage),
+                MenuItem("settings", Icons.Rounded.Settings, s.settings,
+                    highlighted = updateState is UpdateState.Available, onClick = onOpenSettings),
+                MenuItem("home", Icons.Rounded.Home, s.home, onClick = onHome),
+                MenuItem("desktop", if (activeTab.desktopMode.value) Icons.Rounded.Smartphone else Icons.Rounded.Computer,
+                    if (activeTab.desktopMode.value) s.mobile else s.desktop,
+                    highlighted = activeTab.desktopMode.value, onClick = onToggleDesktop),
+                MenuItem("share", Icons.Rounded.Share, s.shareTitle, enabled = !isHome, onClick = onShare),
+                MenuItem("screenshot", Icons.Rounded.Screenshot, s.screenshotTitle, enabled = !isHome, onClick = onScreenshot),
+                MenuItem("shield", Icons.Rounded.Shield, s.siteShieldTitle, enabled = !isHome,
+                    highlighted = blockedCount > 0, onClick = onOpenSiteShield),
+                MenuItem("extensions", Icons.Rounded.Extension, s.extensions, onClick = onOpenExtensions),
+                MenuItem("burn", Icons.Rounded.LocalFireDepartment, s.burnTitle, onClick = onOpenBurn)
             )
-            MenuActionTile(Icons.Rounded.Home, s.home, Modifier.weight(1f), onClick = onHome)
-            MenuActionTile(
-                icon = if (activeTab.desktopMode.value) Icons.Rounded.Smartphone else Icons.Rounded.Computer,
-                label = if (activeTab.desktopMode.value) s.mobile else s.desktop,
-                modifier = Modifier.weight(1f),
-                highlighted = activeTab.desktopMode.value,
-                onClick = onToggleDesktop
-            )
-        }
+        )
 
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            MenuActionTile(Icons.Rounded.Tab, s.tabs, Modifier.weight(1f), onClick = onOpenTabs)
-            MenuActionTile(Icons.Rounded.Bookmark, s.bookmarksTitle, Modifier.weight(1f), onClick = onOpenBookmarks)
-            MenuActionTile(Icons.Rounded.History, s.historyTitle, Modifier.weight(1f), onClick = onOpenHistory)
-            MenuActionTile(
-                icon = Icons.Rounded.Download,
-                label = if (activeDownloadCount > 0) "${s.downloads} $activeDownloadCount" else s.downloads,
-                modifier = Modifier.weight(1f),
-                highlighted = activeDownloadCount > 0,
-                onClick = onOpenDownloads
-            )
-        }
-
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            MenuActionTile(Icons.Rounded.FindInPage, s.findInPageTitle, Modifier.weight(1f), enabled = !isHome, onClick = onOpenFindInPage)
-            MenuActionTile(Icons.Rounded.Share, s.shareTitle, Modifier.weight(1f), enabled = !isHome, onClick = onShare)
-            MenuActionTile(Icons.Rounded.Screenshot, s.screenshotTitle, Modifier.weight(1f), enabled = !isHome, onClick = onScreenshot)
-            MenuActionTile(
-                icon = Icons.Rounded.Shield,
-                label = s.siteShieldTitle,
-                modifier = Modifier.weight(1f),
-                highlighted = blockedCount > 0,
-                enabled = !isHome,
-                onClick = onOpenSiteShield
-            )
-        }
-
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            MenuActionTile(Icons.Rounded.Extension, s.extensions, Modifier.weight(1f), onClick = onOpenExtensions)
-            MenuActionTile(Icons.Rounded.LocalFireDepartment, s.burnTitle, Modifier.weight(1f), onClick = onOpenBurn)
-            MenuActionTile(
-                icon = Icons.Rounded.Settings,
-                label = s.settings,
-                modifier = Modifier.weight(1f),
-                highlighted = updateState is UpdateState.Available,
-                onClick = onOpenSettings
-            )
-            Spacer(Modifier.weight(1f))
-        }
-
+        if (menuExpanded) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -385,11 +358,12 @@ fun QuickMenuSheet(
                 }
             }
         }
+        }
     }
 }
 
 @Composable
-private fun MenuActionTile(
+internal fun MenuActionTile(
     icon: ImageVector,
     label: String,
     modifier: Modifier = Modifier,
@@ -409,7 +383,7 @@ private fun MenuActionTile(
         border = if (highlighted && enabled) BorderStroke(1.dp, colors.primary.copy(alpha = 0.65f)) else null
     ) {
         Column(
-            modifier = Modifier.padding(vertical = 11.dp, horizontal = 4.dp),
+            modifier = Modifier.padding(vertical = 7.dp, horizontal = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Icon(

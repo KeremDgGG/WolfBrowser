@@ -60,7 +60,7 @@ fun ReadingListSection(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             AiButton(tr, session, onOpen, Modifier.weight(1f))
-            ToolTile(Icons.Rounded.ChromeReaderMode, if (tr) "Okuma modu" else "Reader", Modifier.weight(1f), url.startsWith("http")) {
+            ToolTile(Icons.Rounded.ChromeReaderMode, if (tr) "Okuma" else "Reader", Modifier.weight(1f), url.startsWith("http")) {
                 onOpen("wolf://reader")
             }
             ToolTile(Icons.Rounded.Bookmarks, (if (tr) "Liste" else "List") + " (${items.size})", Modifier.weight(1f)) {

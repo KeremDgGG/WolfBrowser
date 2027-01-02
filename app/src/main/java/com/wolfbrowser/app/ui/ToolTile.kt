@@ -15,13 +15,13 @@ fun ToolTile(icon: ImageVector, label: String, modifier: Modifier, enabled: Bool
     FilledTonalButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.height(76.dp),
+        modifier = modifier.height(56.dp),
         shape = RoundedCornerShape(18.dp),
         contentPadding = PaddingValues(4.dp)
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(icon, null, modifier = Modifier.size(24.dp))
-            Text(label, style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center, maxLines = 2)
+            Icon(icon, null, modifier = Modifier.size(20.dp))
+            Text(label, style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center, maxLines = 1)
         }
     }
 }

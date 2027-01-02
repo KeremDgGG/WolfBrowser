@@ -32,7 +32,7 @@ private const val GEMINI = "https://generativelanguage.googleapis.com/v1beta/ope
 private fun httpText(address: String, key: String?, body: String?): String {
     val c = URL(address).openConnection() as HttpURLConnection
     c.connectTimeout = 15000
-    c.readTimeout = 60000
+    c.readTimeout = 30000
     c.setRequestProperty("User-Agent", "Mozilla/5.0 (Android) WolfBrowser")
     if (key != null) c.setRequestProperty("Authorization", "Bearer $key")
     if (body != null) {
@@ -67,9 +67,9 @@ private fun fetchModels(base: String, key: String): List<String> {
 @Composable
 fun AiButton(tr: Boolean, session: () -> GeckoSession, onOpenLink: (String) -> Unit, modifier: Modifier) {
     var open by remember { mutableStateOf(false) }
-    ToolTile(Icons.Rounded.AutoAwesome, if (tr) "Yapay zeka" else "AI", modifier) { open = true }
+    ToolTile(Icons.Rounded.AutoAwesome, "AI", modifier) { open = true }
     if (open) {
-        Dialog(onDismissRequest = { open = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Dialog(onDismissRequest = { open = false }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
             Surface(modifier = Modifier.fillMaxSize()) {
                 AiChat(tr, session, { open = false; onOpenLink(it) }) { open = false }
             }
@@ -111,9 +111,32 @@ private fun AiChat(tr: Boolean, session: () -> GeckoSession, onOpenLink: (String
                     messages.takeLast(8).forEach { add(it.first, it.second.take(3000)) }
                     if (pageText != null) add("user", "Page text:\n$pageText")
                     if (search) add("user", "Web search results:\n" + webSearch(shown))
-                    val body = JSONObject().put("model", model.trim()).put("messages", array)
-                    JSONObject(httpText(base.trim().trimEnd('/') + "/chat/completions", key.trim(), body.toString()))
-                        .getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+                    fun ask(id: String): String {
+                        val body = JSONObject().put("model", id).put("messages", array)
+                        if (id.startsWith("gemini-3")) body.put("reasoning_effort", "low")
+                        return JSONObject(httpText(base.trim().trimEnd('/') + "/chat/completions", key.trim(), body.toString()))
+                            .getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+                    }
+                    // Seçili model yoğunsa daha hafif yedek modelleri dene.
+                    val backups = models.filter { it.contains("flash-lite") || it.contains("gpt-oss-20b") }
+                        .sortedDescending().take(2)
+                    val candidates = (listOf(model.trim()) + backups).distinct()
+                    var reply: String? = null
+                    var failure: Throwable? = null
+                    for (id in candidates) {
+                        val attempt = runCatching { ask(id) }
+                        val text = attempt.getOrNull()
+                        if (text != null) {
+                            reply = if (id == model.trim()) text else "[$id]\n$text"
+                            break
+                        }
+                        failure = attempt.exceptionOrNull()
+                        val reason = failure?.message.orEmpty()
+                        val busyServer = failure is java.net.SocketTimeoutException ||
+                            reason.startsWith("HTTP 503") || reason.startsWith("HTTP 429")
+                        if (!busyServer) break
+                    }
+                    reply ?: throw (failure ?: IllegalStateException())
                 }
             }.getOrElse { (if (tr) "Hata: " else "Error: ") + it.message }
             messages.add("assistant" to answer)
